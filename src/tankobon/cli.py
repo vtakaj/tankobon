@@ -59,7 +59,7 @@ def cmd_status(args) -> None:
         ledger = p.ledger()
         for e in p.series().episodes:
             ep = e.num
-            if ep in ledger.episodes_done:
+            if h.episode_is_done(ep):
                 state = "完成"
             elif p.name_path(ep).exists():
                 script, komas = p.script(ep), h.komas(ep)

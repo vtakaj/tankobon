@@ -591,6 +591,20 @@ def test_changing_a_line_makes_the_bound_pages_stale(named):
     assert h.next_action()[:2] == ("bind", "1")  # 台詞は絵の文面に入らない。描き直さず、組み直すだけで済む
 
 
+def test_approved_episode_is_not_done_once_its_art_goes_stale(named):
+    h, p = named, named.project
+    for k, _ in h.komas(1):
+        h.draw(k.id)
+        h.accept(k.id)
+    h.bind(1)
+    h.approve("episode:1")
+    assert h.episode_is_done(1)
+    cfg = p.root / "tankobon.yaml"  # 絵の作り方を変えると、全コマが描き直しになる
+    cfg.write_text(cfg.read_text(encoding="utf-8").replace("backend: slate", 'backend: command\n  command: "x {out}"'), encoding="utf-8")
+    h2 = Harness(Project(p.root), backend=fake_backend())
+    assert not h2.episode_is_done(1) and h2.next_action()[0] == "sheets"
+
+
 # ---------- モデルの出力の形 ----------
 
 @pytest.mark.parametrize("model", [BibleProposal, Script, Name, Critique])

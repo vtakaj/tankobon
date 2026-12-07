@@ -537,6 +537,16 @@ class Harness:
         return rec.get("state") == self._bind_state(ep) and all(
             p.page_path(ep, page.num).exists() for page in p.name(ep).pages)
 
+    def episode_is_done(self, ep: int) -> bool:
+        """承認した話が、今も承認したときのままか。
+
+        承認のあとで絵の作り方、キャラクター表、ネームが変わると、コマの絵が古くなる。
+        ページのファイルは前のまま残るので、承認だけを見ると「完成」に見えてしまう。
+        """
+        p = self.project
+        return ep in p.ledger().episodes_done and p.approval_state(f"episode:{ep}") == "承認済み" \
+            and self.bind_is_current(ep)
+
     def bind(self, ep: int) -> dict:
         """採用した絵をコマにはめ、枠と吹き出しと文字を載せて、1話ぶんのページを作る。"""
         p = self.project
@@ -581,10 +591,9 @@ class Harness:
             return "sheets", "", "人物のキャラクター表を作る（ないもの、古くなったもの）"
         if p.approval_state("sheets") != "承認済み":
             return "human", "approve sheets", "キャラクター表（assets/characters/）を確かめて承認する"
-        done = p.ledger().episodes_done
         for e in p.series().episodes:
             ep = e.num
-            if ep in done and p.approval_state(f"episode:{ep}") == "承認済み":
+            if self.episode_is_done(ep):
                 continue
             if not p.script_path(ep).exists():
                 return "script", str(ep), f"第{ep}話の脚本を作る"
@@ -616,7 +625,7 @@ class Harness:
         pages: list[BookPage] = []
         included = []
         for e in p.series().episodes:
-            if e.num not in p.ledger().episodes_done or p.approval_state(f"episode:{e.num}") != "承認済み":
+            if not self.episode_is_done(e.num):
                 break
             script = p.script(e.num)
             by_id = {l.id: l for l in script.lettered()}
