@@ -1,0 +1,52 @@
+# OpenAnimator の設定
+language: ja
+
+# 脚本や絵コンテを作るモデルの呼び出し方。auto は、API キーがあれば anthropic、なければ claude コマンドを使う
+backend: auto   # auto / anthropic / claude-cli
+
+# 役割ごとのモデル。書いていない役割は default を使う
+# 役割：digest, planner, scriptwriter, critic_fidelity, director, critic_visual
+models:
+  default: claude-opus-5-5
+effort:
+  default: high
+  digest: medium
+
+format:
+  width: 1280
+  height: 720
+  fps: 24
+
+speech:
+  chars_per_sec: 6.0   # 声の速さの見込み。絵コンテの尺の検査に使う
+  lead: 0.3            # カットの頭から声が出るまでの間（秒）
+  gap: 0.25            # 行と行の間（秒）
+
+board:
+  min_ratio: 0.7        # 尺の合計が、1話の尺のこの割合より短いと差し戻す
+  max_ratio: 1.3        # これより長いと差し戻す
+  max_cut_seconds: 8    # 1カットの上限（動画の生成が1回に作れる長さに合わせる）
+
+# 素材づくり。はじめは金のかからない仮の素材で絵コンテ動画（V コン）を作り、
+# 尺と流れを確かめてから、本番の生成に切り替える。切り替えると、全カットが作り直しになる
+image:
+  backend: slate     # slate（カットの情報を文字で描いた仮の絵） / command
+  command: ""        # 例: python gen_image.py --prompt {prompt_file} --refs {refs} --out {out}
+  unit_cost: 0       # 1枚あたりの額（通貨は自分で決める。予算の計算に使う）
+voice:
+  backend: silence   # silence（行の長さぶんの無音） / say（macOS の読み上げ） / command
+  command: ""        # 例: python gen_voice.py --text {text_file} --voice {voice} --out {out}
+  unit_cost: 0       # 1,000字あたりの額
+video:
+  backend: none      # none（止め絵のまま編集する） / command
+  command: ""        # 例: python gen_video.py --prompt {prompt_file} --frame {frame} --seconds {seconds} --out {out}
+  unit_cost: 0       # 1秒あたりの額
+
+budget:
+  max_cost: 0            # 素材づくりに使ってよい合計。0 なら上限なし。超える素材は作らない
+  max_takes_per_cut: 3   # 1カットを作り直せる回数。超えたら絵コンテを見直す
+
+critics: [fidelity, visual]   # fidelity：脚本と原作の照合。visual：絵と絵コンテ、設定画の照合
+
+# 内容の判定でモデルが断ったとき、API 側で別のモデルに回す（anthropic のときだけ）
+refusal_fallback: true

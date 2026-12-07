@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+dist/
+*.egg-info/
+.DS_Store
+.env
+.env.*
+
+# モデル呼び出しの全文の記録（大きいので、既定では管理しない）
+**/.animator/calls/

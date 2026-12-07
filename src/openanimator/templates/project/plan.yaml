@@ -1,0 +1,19 @@
+# 企画。人が決める。埋めたら `animator approve plan`
+title: ""
+author: ""
+
+# 原作を映像にしてよい根拠。空のままでは先へ進めない
+rights:
+  basis: ""   # 自作 / パブリックドメイン / 許諾済み
+  note: ""    # 補足（著者の没年、許諾の相手と範囲 など）
+
+# 脚色の方針。何を残し、何を削ってよいか
+policy: ""
+audience: ""
+
+episode_seconds: 180   # 1話の尺（秒）
+episodes: 0            # 話数。0 ならシリーズ構成の案に任せる
+narration: true        # ナレーションを使うか
+
+constraints: []        # 内容の制約
+open_questions: []     # まだ決まっていないこと
