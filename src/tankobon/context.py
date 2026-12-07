@@ -49,8 +49,15 @@ def render_plan(p: Project) -> str:
     return "\n".join(f"- {k}：{v}" for k, v in rows if v)
 
 
-def source_text(p: Project, chapters: list[str]) -> str:
-    return "\n\n".join(p.chapter_text(c).strip() for c in chapters)
+def source_text(p: Project, e: Episode) -> str:
+    return p.episode_text(e)
+
+
+def episode_range(e: Episode) -> str:
+    span = "、".join(e.chapters)
+    if e.start or e.end:
+        span += f"（{e.start or '章の頭'} から {e.end or '章の終わり'} まで）"
+    return span
 
 
 def render_line(l, names: dict[str, str]) -> str:
@@ -77,20 +84,34 @@ def digest_context(p: Project, chapter_id: str) -> str:
 
 def bible_context(p: Project) -> str:
     index = p.index()
-    chapters = "\n".join(f"- {c.id}「{c.title}」{c.chars} 字" for c in index.chapters)
+    plan = p.plan()
+    guide = (f"1話に入れる原作は {plan.episode_pages * plan.source_chars_per_page} 字ほど"
+             f"（{plan.episode_pages} ページ × 1ページ {plan.source_chars_per_page} 字）")
+    chapters = "\n".join(f"- {c.id}「{c.title}」{c.chars} 字、{c.paragraphs} 段落。{_running(p, c.id)}" for c in index.chapters)
     digests = "\n\n".join(f"## {c.id}\n" + (p.digests_dir / f"{c.id}.yaml").read_text(encoding="utf-8")
                           for c in index.chapters if (p.digests_dir / f"{c.id}.yaml").exists())
-    return join(tag("企画", render_plan(p)), tag("絵柄の仕様", p.look()), tag("章の一覧", chapters),
+    return join(tag("企画", render_plan(p)), tag("絵柄の仕様", p.look()), tag("分量の目安", guide), tag("章の一覧", chapters),
                 tag("章ごとの要約", digests))
+
+
+def _running(p: Project, chapter_id: str, step: int = 10) -> str:
+    """章の中で、どの段落までで何字になるか。話の区切りを字数で決めるための目盛り。"""
+    total, marks = 0, []
+    paras = list(p.paragraphs([chapter_id]).items())
+    for n, (i, text) in enumerate(paras, 1):
+        total += len(text)
+        if n % step == 0 and n != len(paras):
+            marks.append(f"{i.rsplit('-', 1)[1]}まで{total}字")
+    return "累計：" + "、".join(marks) if marks else ""
 
 
 def script_context(p: Project, ep: int, notes: str = "", current: str = "") -> str:
     e = episode(p, ep)
     prev = episode(p, ep - 1)
-    row = f"第{e.num}話「{e.title}」\n- 原作の章：{'、'.join(e.chapters)}\n- あらすじ：{e.summary}\n- 終わりの引き：{e.hook}"
+    row = f"第{e.num}話「{e.title}」\n- 原作の範囲：{episode_range(e)}\n- あらすじ：{e.summary}\n- 終わりの引き：{e.hook}"
     return join(tag("企画", render_plan(p)), render_bible(p),
                 tag("前の話のあらすじ", prev.summary if prev else ""), tag("この話", row),
-                tag("原作", source_text(p, e.chapters)), tag("今の脚本", current), tag("人の指示", notes))
+                tag("原作", source_text(p, e)), tag("今の脚本", current), tag("人の指示", notes))
 
 
 def _names(p: Project) -> dict[str, str]:
@@ -99,7 +120,7 @@ def _names(p: Project) -> dict[str, str]:
 
 def fidelity_context(p: Project, script: Script) -> str:
     e = episode(p, script.episode)
-    return join(tag("原作", source_text(p, e.chapters)), tag("脚本", render_script(script, _names(p))))
+    return join(tag("原作", source_text(p, e)), tag("脚本", render_script(script, _names(p))))
 
 
 def editor_context(p: Project, script: Script) -> str:

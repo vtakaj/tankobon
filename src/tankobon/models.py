@@ -64,6 +64,7 @@ class Plan(M):
     policy: str = Field("", description="脚色の方針。何を残し、何を削ってよいか")
     audience: str = ""
     episode_pages: int = Field(16, description="1話のページ数（偶数）")
+    source_chars_per_page: int = Field(200, description="マンガ1ページに入れる原作の字数の目安。話の区切りを決めるのに使う")
     episodes: int = Field(0, description="話数。0 なら構成の案に任せる")
     narration: bool = Field(True, description="ナレーションの枠を使うか")
     constraints: list[str] = Field(default_factory=list, description="内容の制約")
@@ -131,6 +132,24 @@ class Episode(M):
     num: int
     title: str = ""
     chapters: list[str] = Field(default_factory=list, description="この話にする章の ID")
+    start: str = Field("", description="最初の章を途中から始めるときの、最初の段落 ID。空なら章の頭から")
+    end: str = Field("", description="最後の章を途中で終えるときの、最後の段落 ID。空なら章の終わりまで")
+
+    @field_validator("start", "end")
+    @classmethod
+    def _para(cls, v: str) -> str:
+        if v and not PARA_ID.match(v):
+            raise ValueError(f"段落 ID の形（C001-P001）ではない: {v!r}")
+        return v
+
+    def covers(self, para_id: str) -> bool:
+        """この話の範囲に、段落が入っているか。段落 ID は桁をそろえてあるので、文字列で比べられる。"""
+        ch = chapter_of(para_id)
+        if ch not in self.chapters:
+            return False
+        if self.start and ch == self.chapters[0] and para_id < self.start:
+            return False
+        return not (self.end and ch == self.chapters[-1] and para_id > self.end)
     summary: str = ""
     hook: str = Field("", description="話の終わりの引き")
 

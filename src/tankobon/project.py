@@ -200,6 +200,22 @@ class Project:
                     out[m.group(1)] = m.group(2)
         return out
 
+    def episode_paragraphs(self, ep) -> dict[str, str]:
+        """話に割り当てた範囲の段落。章を途中で分けた話は、その範囲だけ。"""
+        return {i: t for i, t in self.paragraphs(ep.chapters).items() if ep.covers(i)}
+
+    def episode_text(self, ep) -> str:
+        """話に割り当てた範囲の原作。モデルに渡す。範囲の外の段落は入れない。"""
+        out = []
+        for cid in ep.chapters:
+            lines = []
+            for line in self.chapter_text(cid).splitlines():
+                m = PARA_LINE.match(line)
+                if not m or ep.covers(m.group(1)):
+                    lines.append(line)
+            out.append("\n".join(lines).strip())
+        return "\n\n".join(out)
+
     def characters(self) -> dict[str, Character]:
         out = {}
         for p in sorted((self.bible_dir / "characters").glob("*.yaml")):

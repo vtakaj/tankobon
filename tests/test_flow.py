@@ -5,7 +5,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 import yaml
-from conftest import CH2_ONLY, make_epub
+from conftest import CH2_ONLY, make_epub, make_script
 
 from tankobon import context as ctx
 from tankobon import layout
@@ -119,6 +119,64 @@ def test_bible_must_place_or_omit_every_chapter(harness):
     assert "章 C003 がどの話にも入っておらず" in msgs(check_bible(p))
     with pytest.raises(HarnessError, match="C003"):
         harness.approve("bible")
+
+
+def split_series(harness):
+    """第一章を段落で2つに分け、後半と第二章を第2話にする。"""
+    harness.approve("plan")
+    harness.bible()
+    p = harness.project
+    series = p.series()
+    one, two = series.episodes
+    one.end, two.chapters, two.start = "C001-P002", ["C001", "C002"], "C001-P003"
+    p.save_yaml(p.bible_dir / "series.yaml", series)
+    return p, series
+
+
+def test_a_chapter_can_be_split_between_episodes(harness):
+    p, series = split_series(harness)
+    assert not errors(check_bible(p))
+    one, two = series.episodes
+    assert list(p.episode_paragraphs(one)) == ["C001-P001", "C001-P002"]
+    assert list(p.episode_paragraphs(two))[:3] == ["C001-P003", "C001-P004", "C002-P001"]
+    # 脚本の担当には、その話の範囲の段落だけを渡す
+    first, second = ctx.script_context(p, 1), ctx.script_context(p, 2)
+    assert "まだ登れるの？" in first and "階段は生きてる" not in first
+    assert "階段は生きてる" in second and "まだ登れるの？" not in second and CH2_ONLY in second
+    assert "C001（章の頭 から C001-P002 まで）" in first
+
+
+def test_split_must_not_leave_gaps_or_overlaps(harness):
+    p, series = split_series(harness)
+    series.episodes[1].start = "C001-P004"
+    p.save_yaml(p.bible_dir / "series.yaml", series)
+    assert "章 C001 の段落 C001-P003〜C001-P003 が、どの話にも入っていない" in msgs(check_bible(p))
+    series.episodes[1].start = "C001-P002"
+    p.save_yaml(p.bible_dir / "series.yaml", series)
+    assert "章 C001 の段落 C001-P002〜C001-P002 が、前の話と重なっている" in msgs(check_bible(p))
+    series.episodes[1].start = "C002-P001"   # 最初の章（C001）の段落ではない
+    p.save_yaml(p.bible_dir / "series.yaml", series)
+    assert "start の段落 C002-P001 が、最初の章（C001）にない" in msgs(check_bible(p))
+
+
+def test_script_line_from_the_other_half_is_out_of_range(harness):
+    p, _ = split_series(harness)
+    harness.approve("bible")
+    script = make_script(1)
+    script.episode = 1
+    for i, l in enumerate(script.scenes[0].lines, 1):
+        l.id = f"E01-L{i:03d}"
+    script.scenes[0].id = "E01-S01"
+    assert "E01-L003: 出どころの段落 C001-P003 がこの話の範囲の外" in msgs(check_script(p, script))
+
+
+def test_too_much_source_for_one_episode_is_warned(harness):
+    p = harness.project
+    harness.approve("plan")
+    harness.bible()
+    plan = p.plan_path.read_text(encoding="utf-8") + "source_chars_per_page: 5\n"   # 2 ページ × 5 字 = 10 字
+    p.plan_path.write_text(plan, encoding="utf-8")
+    assert "ページに収まらない。段落で区切って、話を分ける" in msgs(check_bible(p), "警告")
 
 
 def test_ids_are_assigned_by_harness(named):
