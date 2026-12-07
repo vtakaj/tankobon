@@ -415,6 +415,8 @@ def test_koma_prompt_has_only_what_can_be_seen(named):
     koma, rect, script = named._koma("E01-P01-K2")
     prompt = named._draw_inputs(koma, rect, script)[0]
     assert "澪が塔を見上げる" in prompt and "肩までの黒髪" in prompt
+    script.scenes[0].time = "夕方"  # 場面の時は絵に見える。場所の説明だけでは、昼か夜かが決まらない
+    assert "夕方" in named._draw_inputs(koma, rect, script)[0]
     assert "くだけた口調" not in prompt and "まだ登れるの" not in prompt and "mio" not in prompt
 
 

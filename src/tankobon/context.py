@@ -142,7 +142,9 @@ def name_context(p: Project, script: Script, notes: str = "", current: str = "")
 def render_koma(p: Project, koma: Koma, script: Script, speech: bool = True) -> str:
     names = _names(p)
     place = p.places().get(koma.place)
+    when = next((sc.time for sc in script.scenes if sc.id == koma.scene), "")
     rows = [("コマ", koma.id), ("サイズ", koma.size), ("アングル", koma.angle),
+            ("時（光と、窓の外の明るさはこれに合わせる）", when),
             ("場所", f"{place.name}。{place.looks}" if place else koma.place),
             ("描く人物（右から左の順）", "、".join(names.get(c, c) for c in koma.characters)),
             ("コマに描くもの", koma.action),
