@@ -232,7 +232,7 @@ def cmd_run(args) -> None:
     print("\n--max-steps に達したので止まる")
 
 
-def main(argv: list[str] | None = None) -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="tankobon", description="epub の小説をマンガの epub にするためのハーネス")
     ap.add_argument("--project", help="作品のフォルダ（省略すると、今のフォルダから上へ探す）")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -271,8 +271,11 @@ def main(argv: list[str] | None = None) -> None:
     p = add("run", cmd_run, "人の判断が要るところまで自動で進める")
     p.add_argument("--auto-accept", action="store_true", help="重大な指摘がなければ自動で採用する")
     p.add_argument("--max-steps", type=int, default=500)
+    return ap
 
-    args = ap.parse_args(argv)
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
     try:
         args.fn(args)
     except (HarnessError, LLMError, MediaError, ValueError) as e:

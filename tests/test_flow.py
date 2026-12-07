@@ -5,16 +5,15 @@ from xml.etree import ElementTree as ET
 
 import pytest
 import yaml
+from conftest import CH2_ONLY, make_epub
 
 from tankobon import context as ctx
 from tankobon import layout
 from tankobon.checks import check_bible, check_name, check_script, errors
 from tankobon.epub import EpubError, read_epub
 from tankobon.llm.base import strict_schema
-from tankobon.models import BibleProposal, Critique, Issue, Koma, Line, Name, Page, Row, Script
+from tankobon.models import BibleProposal, Critique, Issue, Koma, Name, Page, Row, Script
 from tankobon.project import HarnessError, PageCfg
-
-from conftest import CH2_ONLY, make_epub
 
 
 def msgs(problems, level="エラー") -> str:
@@ -387,6 +386,7 @@ def test_editing_one_koma_invalidates_only_that_koma(named):
 
 def test_full_flow_to_fixed_layout_epub(named, capsys):
     from PIL import Image
+
     from tankobon.cli import main
     h, p = named, named.project
     with pytest.raises(HarnessError, match="まだ採用されていないコマ"):

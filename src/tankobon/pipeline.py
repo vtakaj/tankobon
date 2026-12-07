@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
@@ -14,15 +15,25 @@ from pydantic import BaseModel
 
 from . import context as ctx
 from . import layout
-from .checks import Problem, check_bible, check_name, check_script, errors, koma_lines
+from .checks import Problem, check_bible, check_name, check_script, errors
 from .epub import EpubError, chapter_markdown, read_epub
 from .epubout import BookPage, make_cover, write_epub
 from .llm import Backend, LLMError, make_backend
 from .llm.base import parse_reply, strict_schema
 from .media import ImageBackend, make_image_backend
 from .models import (
-    RIGHTS, Adopted, BibleProposal, ChapterInfo, Critique, Digest, Koma, Name, Script, Series,
-    SourceIndex, koma_key,
+    RIGHTS,
+    Adopted,
+    BibleProposal,
+    ChapterInfo,
+    Critique,
+    Digest,
+    Koma,
+    Name,
+    Script,
+    Series,
+    SourceIndex,
+    koma_key,
 )
 from .project import HarnessError, Project, now, sha256_file
 
@@ -363,7 +374,7 @@ class Harness:
         script, name = p.script(ep), p.name(ep)
         self._require_no_errors(check_name(p, script, name), f"第{ep}話のネーム")
         page = next((x for x in name.pages if x.num == page_num), None)
-        found = [(k, r) for k, r in zip(page.komas(), layout.koma_rects(page, p.config.page)) if k.id == koma_id] if page else []
+        found = [(k, r) for k, r in zip(page.komas(), layout.koma_rects(page, p.config.page), strict=True) if k.id == koma_id] if page else []
         if not found:
             raise HarnessError(f"コマ {koma_id} がネームにない")
         return found[0][0], found[0][1], script
@@ -401,7 +412,7 @@ class Harness:
     def komas(self, ep: int) -> list[tuple[Koma, layout.Rect]]:
         """1話ぶんのコマと枠。読む順。"""
         cfg = self.project.config.page
-        return [(k, r) for page in self.project.name(ep).pages for k, r in zip(page.komas(), layout.koma_rects(page, cfg))]
+        return [(k, r) for page in self.project.name(ep).pages for k, r in zip(page.komas(), layout.koma_rects(page, cfg), strict=True)]
 
     def draw(self, koma_id: str, redo: bool = False) -> dict:
         """コマの絵を作り、点検する。"""
@@ -607,6 +618,7 @@ class Harness:
             cover = make_cover(p.root / "export" / "cover_auto.png", plan.title, plan.author,
                                (cfg.width, cfg.height), cfg.font)
             made_cover = True
-        out = write_epub(p.root / "export" / f"{plan.title or 'manga'}.epub", title=plan.title, author=plan.author,
+        stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", plan.title).strip(" .") or "manga"  # 題名をファイル名にする
+        out = write_epub(p.root / "export" / f"{stem}.epub", title=plan.title, author=plan.author,
                          cover=cover, pages=pages, size=(cfg.width, cfg.height), lang=p.config.language)
         return {"path": out, "episodes": included, "pages": len(pages), "auto_cover": made_cover}

@@ -15,7 +15,7 @@ dependencies = [
 tankobon = "tankobon.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.6"]
 
 [build-system]
 requires = ["hatchling"]
@@ -26,3 +26,11 @@ packages = ["src/tankobon"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+ignore = ["E501", "E731", "E702", "E741"]  # 行の長さ（表や日本語の文字列）、短い lambda、argparse の1行2文、内包表記の l は許す

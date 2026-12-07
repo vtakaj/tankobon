@@ -100,12 +100,23 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
+MAX_MEMBER = 20 * 1024 * 1024    # 本文や目録1つの、展開後の上限
+MAX_TOTAL = 500 * 1024 * 1024    # epub 全体の、展開後の上限
+
+
+def _read(z: zipfile.ZipFile, name: str) -> bytes:
+    """展開後の大きさを確かめてから読む。小さく見せかけた巨大なファイル（zip 爆弾）を読まない。"""
+    if z.getinfo(name).file_size > MAX_MEMBER:
+        raise EpubError(f"epub の中のファイルが大きすぎる: {name}")
+    return z.read(name)
+
+
 def _check_drm(z: zipfile.ZipFile) -> None:
     names = set(z.namelist())
     if "META-INF/rights.xml" in names:
         raise EpubError("この epub には DRM がかかっている。tankobon は DRM を解除しない")
     if "META-INF/encryption.xml" in names:
-        root = ET.fromstring(z.read("META-INF/encryption.xml"))
+        root = ET.fromstring(_read(z, "META-INF/encryption.xml"))
         for el in root.iter():
             if _local(el.tag) == "EncryptionMethod" and el.get("Algorithm", "") not in FONT_OBFUSCATION:
                 raise EpubError("この epub には DRM がかかっている。tankobon は DRM を解除しない")
@@ -119,11 +130,13 @@ def read_epub(path: Path) -> RawBook:
     except zipfile.BadZipFile:
         raise EpubError(f"epub として読めない: {path}") from None
     with z:
+        if sum(i.file_size for i in z.infolist()) > MAX_TOTAL:
+            raise EpubError(f"epub が大きすぎる: {path}")
         _check_drm(z)
         try:
-            container = ET.fromstring(z.read("META-INF/container.xml"))
+            container = ET.fromstring(_read(z, "META-INF/container.xml"))
             opf_path = next(el.get("full-path") for el in container.iter() if _local(el.tag) == "rootfile")
-            opf = ET.fromstring(z.read(opf_path))
+            opf = ET.fromstring(_read(z, opf_path))
         except (KeyError, StopIteration, ET.ParseError):
             raise EpubError(f"epub の目録（OPF）が読めない: {path}") from None
 
@@ -150,7 +163,7 @@ def read_epub(path: Path) -> RawBook:
                 continue
             member = posixpath.normpath(posixpath.join(base, unquote(href)))
             try:
-                raw = z.read(member).decode("utf-8", errors="replace")
+                raw = _read(z, member).decode("utf-8", errors="replace")
             except KeyError:
                 continue
             parser = _Text()

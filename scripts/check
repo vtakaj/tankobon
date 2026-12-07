@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# 開発の検査をまとめて走らせる。CI と Claude Code の Stop フックも、これを呼ぶ。
+#   scripts/check          lint、テスト、見本の作品の通し
+#   scripts/check --quick  lint とテストだけ
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+echo "== ruff"
+uv run ruff check src tests scripts
+echo "== pytest"
+uv run pytest -q
+if [[ "${1:-}" != "--quick" ]]; then
+  echo "== 見本の作品（取込から epub まで）"
+  uv run python scripts/sample.py out/sample | tail -2
+fi
+echo "OK"

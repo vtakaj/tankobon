@@ -205,7 +205,7 @@ def check_name(p: Project, script: Script, name: Name) -> list[Problem]:
             W(where, "コマがすべて同じ大きさ。伝えたい強さで大きさに差をつける")
         page_chars = 0
 
-        for i, (k, rect) in enumerate(zip(komas, rects)):
+        for i, (k, rect) in enumerate(zip(komas, rects, strict=True)):
             scene = scenes.get(k.scene)
             if not scene:
                 E(k.id, f"シーン {k.scene} が脚本にない")
@@ -249,7 +249,7 @@ def check_name(p: Project, script: Script, name: Name) -> list[Problem]:
                             f"（{cfg.max_balloon_area:.0%} まで）。絵が見えなくなる")
             # 吹き出しは右から読む。先に話す人物が左にいると、しっぽが交差する（たすきがけ）
             spots = [k.characters.index(l.who) for l in mine if l.kind == "セリフ" and l.who in k.characters]
-            if any(b < a for a, b in zip(spots, spots[1:])):
+            if any(b < a for a, b in zip(spots, spots[1:], strict=False)):
                 W(k.id, "話す順と立ち位置が逆。先に話す人物を右に置く（characters は右から左の順）")
 
             first, final = i == 0, i == len(komas) - 1

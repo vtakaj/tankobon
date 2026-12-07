@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Claude Code の Stop フック。作業ツリーに変更があるのに検査が赤いままなら、終わらせない。
+# 終了コード 2 で返すと、標準エラーの内容が Claude に戻り、作業が続く。
+set -uo pipefail
+cd "$(dirname "$0")/.."
+input=$(cat)
+# 一度差し戻したあとは止めない（直せない失敗で回り続けないようにする）
+if echo "$input" | grep -q '"stop_hook_active"[[:space:]]*:[[:space:]]*true'; then exit 0; fi
+if [[ -z "$(git status --porcelain 2>/dev/null)" ]]; then exit 0; fi
+if out=$(scripts/check --quick 2>&1); then exit 0; fi
+{ echo "scripts/check --quick が失敗している。直してから終える。"; echo "$out" | tail -40; } >&2
+exit 2

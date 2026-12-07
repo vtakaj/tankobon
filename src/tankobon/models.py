@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 KOMA_ID = re.compile(r"^E(\d{2})-P(\d{2,3})-K(\d)$")
 PARA_ID = re.compile(r"^(C\d{3})-P\d{3}$")
@@ -33,6 +33,21 @@ def chapter_of(para_id: str) -> str:
 
 class M(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+class Named(M):
+    """ID がファイル名になるもの。モデルが決めた ID で、作品フォルダの外に書かせない。"""
+    id: str
+
+    @field_validator("id")
+    @classmethod
+    def _safe_id(cls, v: str) -> str:
+        if not SAFE_ID.match(v):
+            raise ValueError(f"ID は半角の英小文字、数字、_、- で 32 字まで: {v!r}")
+        return v
 
 
 # ---------- 企画 ----------
@@ -94,7 +109,7 @@ class Digest(M):
 
 # ---------- 設定とシリーズ構成 ----------
 
-class Character(M):
+class Character(Named):
     id: str = Field(description="半角英数字の ID。ファイル名になる")
     name: str
     reading: str = ""
@@ -106,7 +121,7 @@ class Character(M):
     first_chapter: str = Field("", description="初めて出る章の ID")
 
 
-class Place(M):
+class Place(Named):
     id: str
     name: str
     looks: str = Field("", description="見た目、光、時代")

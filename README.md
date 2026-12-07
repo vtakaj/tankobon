@@ -62,7 +62,7 @@ uv run --project ~/src/tankobon tankobon status   # 次の一手が出る
 uv run --project ~/src/tankobon tankobon run      # 人の判断が要るところまで進める
 ```
 
-`status` が次の一手を示します。`run` は、承認が要るところで止まります。主なコマンドは `bible` `sheets` `script 1` `name 1` `draw next` `accept <コマ>` `bind 1` `approve <対象>` `export` `check` `cost` です。
+`status` が次の一手を示します。`run` は、承認が要るところで止まります。主なコマンドは `bible` `sheets` `script 1` `name 1` `draw next` `accept <コマ>` `bind 1` `approve <対象>` `export` `check` `cost` です。`ingest` は epub をあとから取り込むとき、`context` はモデルに渡す文面を確かめるときに使います。
 
 権利の根拠（自作、パブリックドメイン、許諾済み など）を `plan.yaml` に書かないと、企画を承認できません。DRM のかかった epub は取り込みません。
 
@@ -91,10 +91,12 @@ image:
 
 ```bash
 uv sync
-uv run pytest -q
+scripts/check
 ```
 
-テストは、偽のモデルと仮の絵で全工程を通します。
+`scripts/check` は、lint、テスト、見本の作品の通しを走らせます。テストは、偽のモデルと仮の絵で全工程を通します。CI（GitHub Actions）は同じ検査に加えて、見本の epub を epubcheck にかけます。
+
+直すときの決まりは [CLAUDE.md](CLAUDE.md) に、入力の扱いは [SECURITY.md](SECURITY.md) にあります。設計の約束（層の向き、渡す情報、ひな形と初期値の一致など）は `tests/test_repo.py` で確かめています。
 
 ## 今の制約
 

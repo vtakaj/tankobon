@@ -13,7 +13,15 @@ import yaml
 from pydantic import BaseModel, Field, ValidationError
 
 from .models import (
-    M, Character, Ledger, Name, Place, Plan, Script, Series, SourceIndex,
+    Character,
+    Ledger,
+    M,
+    Name,
+    Place,
+    Plan,
+    Script,
+    Series,
+    SourceIndex,
 )
 
 T = TypeVar("T", bound=BaseModel)

@@ -168,11 +168,12 @@ def speaker_pos(koma: Koma, rect: Rect, who: str) -> float | None:
 def render_page(page: Page, arts: dict[str, Path], lines: dict[str, Line], cfg: PageCfg):
     """1ページを組んで、画像を返す。arts はコマの ID → 採用した絵。"""
     from PIL import Image, ImageDraw, ImageOps
+
     from .media.local import load_font
     img = Image.new("RGB", (cfg.width, cfg.height), "white")
     draw = ImageDraw.Draw(img)
     font = load_font(cfg.font_size, cfg.font)
-    for koma, rect in zip(page.komas(), koma_rects(page, cfg)):
+    for koma, rect in zip(page.komas(), koma_rects(page, cfg), strict=True):
         box = (int(rect.x), int(rect.y), int(rect.x + rect.w), int(rect.y + rect.h))
         size = (box[2] - box[0], box[3] - box[1])
         with Image.open(arts[koma.id]) as art:
@@ -180,7 +181,7 @@ def render_page(page: Page, arts: dict[str, Path], lines: dict[str, Line], cfg: 
             img.paste(ImageOps.fit(art.convert("RGB"), size, Image.LANCZOS), box[:2])
         draw.rectangle(box, outline="black", width=cfg.frame)
         mine = [lines[i] for i in koma.lines if i in lines]
-        for l, b in zip(mine, place_balloons(rect, mine, cfg) or []):
+        for l, b in zip(mine, place_balloons(rect, mine, cfg) or [], strict=False):
             sx = speaker_pos(koma, rect, l.who) if l.kind == "セリフ" else None
             _draw_balloon(img, draw, l, b, rect, sx, font, cfg)
     small = load_font(max(12, cfg.font_size // 2), cfg.font)

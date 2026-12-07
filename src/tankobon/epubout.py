@@ -122,6 +122,7 @@ def write_epub(out: Path, *, title: str, author: str, cover: Path, pages: list[B
 def make_cover(out: Path, title: str, author: str, size: tuple[int, int], font_path: str = "") -> Path:
     """題名と原作者だけの仮の表紙。作品のフォルダに cover.png を置けば、そちらを使う。"""
     from PIL import Image, ImageDraw
+
     from .media.local import load_font
     w, h = size
     img = Image.new("RGB", size, (250, 249, 245))

@@ -9,7 +9,19 @@ import pytest
 from tankobon.cli import main
 from tankobon.llm import FakeBackend
 from tankobon.models import (
-    BibleProposal, Character, Digest, Episode, Koma, Line, Name, Omitted, Page, Place, Row, Scene, Script,
+    BibleProposal,
+    Character,
+    Digest,
+    Episode,
+    Koma,
+    Line,
+    Name,
+    Omitted,
+    Page,
+    Place,
+    Row,
+    Scene,
+    Script,
 )
 from tankobon.pipeline import Harness
 from tankobon.project import Project
@@ -123,6 +135,19 @@ def _episode(user: str) -> int:
     return int(re.search(r"第(\d+)話の脚本を書いて", user).group(1))
 
 
+PLAN = 'title: "岬の灯台"\nauthor: "試験 太郎"\nrights:\n  basis: "自作"\npolicy: "原作の順を保つ"\nepisode_pages: 2\n'
+LOOK = "# 絵柄の仕様\n\n- 画風：細い線の白黒。影はトーン\n"
+
+
+def fake_backend() -> FakeBackend:
+    fake = FakeBackend()
+    fake.queue("digest", digest)
+    fake.queue("planner", make_bible())
+    fake.queue("scriptwriter", lambda user: make_script(_episode(user)))
+    fake.queue("namer", lambda user: make_name(2 if "E02-L001" in user else 1))
+    return fake
+
+
 @pytest.fixture
 def epub(tmp_path):
     return make_epub(tmp_path / "book.epub")
@@ -132,16 +157,9 @@ def epub(tmp_path):
 def harness(tmp_path, epub) -> Harness:
     root = tmp_path / "work"
     main(["new", str(root), "--epub", str(epub)])
-    (root / "plan.yaml").write_text(
-        'title: "岬の灯台"\nauthor: "試験 太郎"\nrights:\n  basis: "自作"\npolicy: "原作の順を保つ"\nepisode_pages: 2\n',
-        encoding="utf-8")
-    (root / "look.md").write_text("# 絵柄の仕様\n\n- 画風：細い線の白黒。影はトーン\n", encoding="utf-8")
-    fake = FakeBackend()
-    fake.queue("digest", digest)
-    fake.queue("planner", make_bible())
-    fake.queue("scriptwriter", lambda user: make_script(_episode(user)))
-    fake.queue("namer", lambda user: make_name(2 if "E02-L001" in user else 1))
-    return Harness(Project(root), backend=fake)
+    (root / "plan.yaml").write_text(PLAN, encoding="utf-8")
+    (root / "look.md").write_text(LOOK, encoding="utf-8")
+    return Harness(Project(root), backend=fake_backend())
 
 
 @pytest.fixture
