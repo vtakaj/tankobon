@@ -29,6 +29,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # 履歴のアドレスを確かめるので、全部を取る
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       # フォントがないと、見本のページの文字が豆腐になる（検査は落ちないが、成果物を見ても確かめられない）
       - name: 日本語のフォントと epubcheck を入れる
@@ -36,5 +38,10 @@ jobs:
       # uv.lock と pyproject.toml が食い違っていたら、ここで落ちる
       - run: uv sync --locked
       - run: scripts/check
+      # フックを入れていない clone からの push も、ここで止める。PR では main との差分、main では全履歴を見る
+      - name: コミットのアドレスを確かめる
+        env:
+          RANGE: ${{ github.event_name == 'pull_request' && format('origin/{0}..HEAD^2', github.base_ref) || 'HEAD' }}
+        run: scripts/check-identity "$RANGE"
       - name: 見本の epub を epubcheck にかける
         run: epubcheck out/sample/work/export/*.epub

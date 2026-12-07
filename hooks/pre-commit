@@ -3,6 +3,11 @@
 #   git config core.hooksPath hooks
 set -u
 ROOT="$(git rev-parse --show-toplevel)"
+"$ROOT/scripts/check-identity" || {
+  echo
+  echo "hooks/pre-commit がコミットを止めた。アドレスを直す。"
+  exit 1
+}
 "$ROOT/scripts/check" --quick || {
   echo
   echo "hooks/pre-commit がコミットを止めた。直すか、--no-verify で飛ばす。"

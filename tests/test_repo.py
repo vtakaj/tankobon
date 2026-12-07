@@ -125,8 +125,21 @@ def test_nothing_personal_is_distributed():
 
 
 def test_hooks_and_scripts_are_executable():
-    for f in ("scripts/check", "scripts/stop-hook", "hooks/pre-commit"):
+    for f in ("scripts/check", "scripts/check-identity", "scripts/stop-hook", "hooks/pre-commit"):
         assert (ROOT / f).stat().st_mode & 0o111, f
+
+
+def test_identity_check_accepts_only_noreply(tmp_path):
+    """公開リポジトリの履歴に、noreply ではないアドレスを入れない。"""
+    def run(email):
+        env = {"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t", "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_EMAIL": email}
+        return subprocess.run([str(ROOT / "scripts/check-identity")], cwd=tmp_path, env=env, capture_output=True, text=True)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    assert run("123+someone@users.noreply.github.com").returncode == 0
+    r = run("someone@example.co.jp")
+    assert r.returncode == 1 and "@example.co.jp" in r.stderr
+    assert "someone@" not in r.stderr  # アドレスそのものは出さない（CI のログに残さない）
 
 
 # ---------- 信用できない入力 ----------

@@ -21,6 +21,7 @@ git config core.hooksPath hooks      # clone ごとに1回。コミット前の�
 | `scripts/check`（ruff、pytest、見本の通し） | `.github/workflows/check.yml` の `check` ジョブ |
 | `epubcheck`（見本の epub） | 同じジョブ。手元には入れていないので、CI でだけかかる |
 | `scripts/check --quick` | `hooks/pre-commit`（コミットの前）と、`.claude/settings.json` の Stop フック（Claude Code が作業を終える前） |
+| `scripts/check-identity` | `hooks/pre-commit` と CI。作者とコミッターのアドレスが GitHub の noreply でなければ止める |
 | `tests/test_repo.py` | `scripts/check` の中。下の「設計の約束」と「リポジトリの決まり」を確かめる |
 | main のルールセット `protect-main` | GitHub。main へは PR でしか入れられず、`check` が通らないとマージできない。削除と強制 push は不可。管理者にも例外はない |
 | シークレットスキャンと push 保護 | GitHub。秘密を含む push は拒まれる |
@@ -50,6 +51,7 @@ git config core.hooksPath hooks      # clone ごとに1回。コミット前の�
 
 - 原作の epub、`.env`、作った作品のフォルダ、`out/` を入れない。公開リポジトリなので、権利のある本文を入れない
 - 作者の環境に固有のパス（ホームの下の場所など）を、配るファイルに書かない
+- コミットのアドレスは GitHub の noreply にする。ほかのアドレスを入れると、消すには履歴の書き換えが要る
 - ワークフローの権限は `contents: read` にし、アクションはコミットの SHA で固定する。版は Dependabot が上げる
 - README に書くコマンドは、実際にあるものだけにする。コマンドを足したら README にも書く
 
