@@ -91,10 +91,13 @@ image:
 
 ```bash
 uv sync
+git config core.hooksPath hooks   # clone ごとに1回。コミット前の検査を有効にする
 scripts/check
 ```
 
 `scripts/check` は、lint、テスト、見本の作品の通しを走らせます。テストは、偽のモデルと仮の絵で全工程を通します。CI（GitHub Actions）は同じ検査に加えて、見本の epub を epubcheck にかけます。
+
+main へは PR でしか入れられず、CI の `check` が通らないとマージできません。
 
 直すときの決まりは [CLAUDE.md](CLAUDE.md) に、入力の扱いは [SECURITY.md](SECURITY.md) にあります。設計の約束（層の向き、渡す情報、ひな形と初期値の一致など）は `tests/test_repo.py` で確かめています。
 

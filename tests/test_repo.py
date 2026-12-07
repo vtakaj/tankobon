@@ -84,12 +84,16 @@ def test_readme_names_only_real_commands():
     assert not missing, f"README に出てこないコマンド: {missing}"
 
 
-def test_no_epub_or_secret_is_tracked():
+def tracked() -> list[str]:
     try:
-        files = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\n")
+        out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         pytest.skip("git の管理下にない")
-    bad = [f for f in files if f.endswith(".epub") or Path(f).name.startswith(".env")]
+    return [f for f in out.split("\n") if f and (ROOT / f).is_file()]
+
+
+def test_no_epub_or_secret_is_tracked():
+    bad = [f for f in tracked() if f.endswith(".epub") or Path(f).name.startswith(".env")]
     assert not bad, f"リポジトリに入れてはいけないファイル: {bad}"
 
 
@@ -99,6 +103,30 @@ def test_workflows_pin_actions_and_limit_permissions():
         assert yaml.safe_load(text)["permissions"] == {"contents": "read"}, path.name
         for ref in re.findall(r"uses:\s*(\S+)", text):
             assert re.search(r"@[0-9a-f]{40}$", ref), f"{path.name}: {ref} をコミットの SHA で固定する"
+
+
+def test_workflows_have_no_path_filter_and_report_the_required_check():
+    """必須チェックに経路フィルターを付けると、飛ばした PR にチェックが報告されず、マージできなくなる。"""
+    wf = yaml.safe_load((ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8"))
+    on = wf.get("on") or wf.get(True)  # YAML は on を真偽値として読む
+    for event in ("push", "pull_request"):
+        assert not {"paths", "paths-ignore"} & set(on[event] or {}), event
+    assert "check" in wf["jobs"]  # main のルールセットが必須にしているチェックの名前
+
+
+def test_nothing_personal_is_distributed():
+    for f in tracked():
+        path = ROOT / f
+        if path.suffix in (".png", ".jpg", ".lock") or f == "tests/test_repo.py":
+            continue
+        text = path.read_text(encoding="utf-8")
+        for bad in ("/Users/", "/home/", "~/vtakaj"):
+            assert bad not in text, f"{f} に、作者の環境に固有のパス（{bad}）がある"
+
+
+def test_hooks_and_scripts_are_executable():
+    for f in ("scripts/check", "scripts/stop-hook", "hooks/pre-commit"):
+        assert (ROOT / f).stat().st_mode & 0o111, f
 
 
 # ---------- 信用できない入力 ----------

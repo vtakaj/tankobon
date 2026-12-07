@@ -1,16 +1,25 @@
 name: check
 
+# scripts/check（lint、テスト、見本の作品の通し）を走らせ、見本の epub を epubcheck にかける。
+# 経路フィルター（paths、paths-ignore）は付けない。main のルールセットが check を必須チェックに
+# しているので、フィルターで飛ばすと「チェックが報告されず、マージできない PR」になる。
+# 1分ほどで終わるので、文書だけの変更でも毎回走らせる。
+# アクションはコミットの SHA で固定する（tests/test_repo.py が確かめる）。版は Dependabot が上げる。
+
 on:
   push:
     branches: [main]
   pull_request:
+  # 手で走らせる口。Actions の画面から回せる。
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: check-${{ github.ref }}
-  cancel-in-progress: true
+  # PR は新しい push が来たら前の run を取り消す。main の run は取り消さない
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -21,8 +30,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # フォントがないと、見本のページの文字が豆腐になる（検査は落ちないが、成果物を見ても確かめられない）
       - name: 日本語のフォントと epubcheck を入れる
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends fonts-noto-cjk epubcheck
+      # uv.lock と pyproject.toml が食い違っていたら、ここで落ちる
       - run: uv sync --locked
       - run: scripts/check
       - name: 見本の epub を epubcheck にかける

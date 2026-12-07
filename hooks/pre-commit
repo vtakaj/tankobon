@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# コミットの前に、lint とテストを走らせる。有効にするには、clone ごとに1回:
+#   git config core.hooksPath hooks
+set -u
+ROOT="$(git rev-parse --show-toplevel)"
+"$ROOT/scripts/check" --quick || {
+  echo
+  echo "hooks/pre-commit がコミットを止めた。直すか、--no-verify で飛ばす。"
+  exit 1
+}
