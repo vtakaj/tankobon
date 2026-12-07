@@ -74,19 +74,52 @@ def check_bible(p: Project) -> list[Problem]:
 
     used: dict[str, str] = {}
     last = -1
+    size = {c.id: c.paragraphs for c in p.index().chapters}
+    pid = lambda c, n: f"{c}-P{n:03d}"
+    num = lambda para: int(para.rsplit("P", 1)[1])
+    spans: dict[str, list[tuple[int, int, int]]] = {}   # 章 → [(最初の段落, 最後の段落, 話数)]
+    target = plan.episode_pages * plan.source_chars_per_page
     for e in series.episodes:
         if not e.chapters:
             E(f"第{e.num}話", "原作の章が1つも割り当てられていない")
+        bad = False
         for c in e.chapters:
             if c not in known:
                 E(f"第{e.num}話", f"章 {c} が原作にない")
+                bad = True
                 continue
-            if c in used:
-                E(f"第{e.num}話", f"章 {c} は {used[c]} にも割り当てられている")
-            used[c] = f"第{e.num}話"
+            used.setdefault(c, f"第{e.num}話")
             if known.index(c) < last:
                 W(f"第{e.num}話", f"章 {c} が原作の順と入れ替わっている")
             last = max(last, known.index(c))
+        for label, para, ch in (("start", e.start, e.chapters[:1]), ("end", e.end, e.chapters[-1:])):
+            if para and (not ch or chapter_of(para) != ch[0] or not 1 <= num(para) <= size.get(ch[0], 0)):
+                E(f"第{e.num}話", f"{label} の段落 {para} が、{'最初' if label == 'start' else '最後'}の章（{ch[0] if ch else 'なし'}）にない")
+                bad = True
+        if bad:
+            continue
+        for i, c in enumerate(e.chapters):
+            a = num(e.start) if e.start and i == 0 else 1
+            b = num(e.end) if e.end and i == len(e.chapters) - 1 else size[c]
+            if a > b:
+                E(f"第{e.num}話", f"章 {c} の範囲が逆（{pid(c, a)} から {pid(c, b)}）")
+                continue
+            spans.setdefault(c, []).append((a, b, e.num))
+        chars_ = sum(chars(t) for t in p.episode_paragraphs(e).values())
+        if target and chars_ > target * 1.5:
+            W(f"第{e.num}話", f"原作が {chars_} 字ある（目安は {target} 字。{plan.episode_pages} ページ × {plan.source_chars_per_page} 字）。"
+                             "ページに収まらない。段落で区切って、話を分ける")
+    # 分けた章は、段落が1つも漏れず、重ならないこと
+    for c, parts in spans.items():
+        at = 1
+        for a, b, n in sorted(parts):
+            if a > at:
+                E("series", f"章 {c} の段落 {pid(c, at)}〜{pid(c, a - 1)} が、どの話にも入っていない")
+            elif a < at:
+                E(f"第{n}話", f"章 {c} の段落 {pid(c, a)}〜{pid(c, min(b, at - 1))} が、前の話と重なっている")
+            at = max(at, b + 1)
+        if at <= size[c]:
+            E("series", f"章 {c} の段落 {pid(c, at)}〜{pid(c, size[c])} が、どの話にも入っていない")
     for o in series.omitted:
         if o.chapter not in known:
             E("omitted", f"章 {o.chapter} が原作にない")
@@ -112,7 +145,8 @@ def check_script(p: Project, script: Script) -> list[Problem]:
     ep = next((e for e in p.series().episodes if e.num == script.episode), None)
     if not ep:
         return [Problem("エラー", "script", f"第{script.episode}話がシリーズ構成にない")]
-    paras = p.paragraphs(ep.chapters)
+    paras = p.episode_paragraphs(ep)
+    in_chapters = p.paragraphs(ep.chapters)
     narration = p.plan().narration
 
     if not script.lines():
@@ -138,9 +172,11 @@ def check_script(p: Project, script: Script) -> list[Problem]:
                 E(l.id, f"{chars(l.text)} 字ある。吹き出し1つは {cfg.max_balloon_chars} 字まで。行を分ける")
             if l.source:
                 if l.source not in paras:
-                    where = "この話の範囲の外" if chapter_of(l.source) and chapter_of(l.source) not in ep.chapters else "原作にない"
+                    outside = l.source in in_chapters or (chapter_of(l.source) and chapter_of(l.source) not in ep.chapters)
+                    where = "この話の範囲の外" if outside else "原作にない"
                     E(l.id, f"出どころの段落 {l.source} が{where}")
-                elif l.verbatim and _norm(l.text) not in _norm(paras[l.source]):
+                # 台詞の最後の句点は比べない。原作は「……です」と閉じ、吹き出しでは「……です。」と書くことがある
+                elif l.verbatim and _norm(l.text).rstrip("。") not in _norm(paras[l.source]):
                     E(l.id, f"原作どおり（verbatim）としているが、段落 {l.source} に同じ文がない")
             elif l.verbatim:
                 E(l.id, "原作どおり（verbatim）としているが、出どころの段落がない")
@@ -213,6 +249,8 @@ def check_name(p: Project, script: Script, name: Name) -> list[Problem]:
                 E(k.id, f"場所 {k.place} が設定にない")
             if not k.action.strip():
                 E(k.id, "コマに描くもの（action）が空")
+            if k.figure and k.characters:
+                E(k.id, "図解のコマ（figure）に人物は描けない。characters を空にするか、図解をやめる")
             for ch in k.characters:
                 if scene and ch not in scene.characters:
                     E(k.id, f"人物 {ch} が、シーン {k.scene} の場にいる人物に入っていない")

@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 import zipfile
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pytest
 import yaml
-from conftest import CH2_ONLY, make_epub
+from conftest import CH2_ONLY, fake_backend, make_epub, make_script
 
 from tankobon import context as ctx
 from tankobon import layout
 from tankobon.checks import check_bible, check_name, check_script, errors
 from tankobon.epub import EpubError, read_epub
 from tankobon.llm.base import strict_schema
-from tankobon.models import BibleProposal, Critique, Issue, Koma, Name, Page, Row, Script
-from tankobon.project import HarnessError, PageCfg
+from tankobon.models import BibleProposal, Critique, Figure, Issue, Koma, Line, Name, Page, Row, Script, Shape
+from tankobon.pipeline import Harness
+from tankobon.project import HarnessError, PageCfg, Project
 
 
 def msgs(problems, level="エラー") -> str:
@@ -84,7 +86,7 @@ def test_each_stage_needs_the_one_before(harness):
     with pytest.raises(HarnessError, match="設定とシリーズ構成が承認されていない"):
         h.make_script(1)
     h.approve("bible")
-    with pytest.raises(HarnessError, match="キャラクター表がない人物がいる: mio、rojin"):
+    with pytest.raises(HarnessError, match="キャラクター表がないか、古い人物がいる: mio、rojin"):
         h.approve("sheets")
     assert h.sheets() == ["mio", "rojin"]
     h.make_script(1)
@@ -121,6 +123,64 @@ def test_bible_must_place_or_omit_every_chapter(harness):
         harness.approve("bible")
 
 
+def split_series(harness):
+    """第一章を段落で2つに分け、後半と第二章を第2話にする。"""
+    harness.approve("plan")
+    harness.bible()
+    p = harness.project
+    series = p.series()
+    one, two = series.episodes
+    one.end, two.chapters, two.start = "C001-P002", ["C001", "C002"], "C001-P003"
+    p.save_yaml(p.bible_dir / "series.yaml", series)
+    return p, series
+
+
+def test_a_chapter_can_be_split_between_episodes(harness):
+    p, series = split_series(harness)
+    assert not errors(check_bible(p))
+    one, two = series.episodes
+    assert list(p.episode_paragraphs(one)) == ["C001-P001", "C001-P002"]
+    assert list(p.episode_paragraphs(two))[:3] == ["C001-P003", "C001-P004", "C002-P001"]
+    # 脚本の担当には、その話の範囲の段落だけを渡す
+    first, second = ctx.script_context(p, 1), ctx.script_context(p, 2)
+    assert "まだ登れるの？" in first and "階段は生きてる" not in first
+    assert "階段は生きてる" in second and "まだ登れるの？" not in second and CH2_ONLY in second
+    assert "C001（章の頭 から C001-P002 まで）" in first
+
+
+def test_split_must_not_leave_gaps_or_overlaps(harness):
+    p, series = split_series(harness)
+    series.episodes[1].start = "C001-P004"
+    p.save_yaml(p.bible_dir / "series.yaml", series)
+    assert "章 C001 の段落 C001-P003〜C001-P003 が、どの話にも入っていない" in msgs(check_bible(p))
+    series.episodes[1].start = "C001-P002"
+    p.save_yaml(p.bible_dir / "series.yaml", series)
+    assert "章 C001 の段落 C001-P002〜C001-P002 が、前の話と重なっている" in msgs(check_bible(p))
+    series.episodes[1].start = "C002-P001"   # 最初の章（C001）の段落ではない
+    p.save_yaml(p.bible_dir / "series.yaml", series)
+    assert "start の段落 C002-P001 が、最初の章（C001）にない" in msgs(check_bible(p))
+
+
+def test_script_line_from_the_other_half_is_out_of_range(harness):
+    p, _ = split_series(harness)
+    harness.approve("bible")
+    script = make_script(1)
+    script.episode = 1
+    for i, l in enumerate(script.scenes[0].lines, 1):
+        l.id = f"E01-L{i:03d}"
+    script.scenes[0].id = "E01-S01"
+    assert "E01-L003: 出どころの段落 C001-P003 がこの話の範囲の外" in msgs(check_script(p, script))
+
+
+def test_too_much_source_for_one_episode_is_warned(harness):
+    p = harness.project
+    harness.approve("plan")
+    harness.bible()
+    plan = p.plan_path.read_text(encoding="utf-8") + "source_chars_per_page: 5\n"   # 2 ページ × 5 字 = 10 字
+    p.plan_path.write_text(plan, encoding="utf-8")
+    assert "ページに収まらない。段落で区切って、話を分ける" in msgs(check_bible(p), "警告")
+
+
 def test_ids_are_assigned_by_harness(named):
     p = named.project
     script, name = p.script(1), p.name(1)
@@ -142,6 +202,17 @@ def test_script_is_checked_against_the_source(named):
     assert "E01-L002: 原作どおり（verbatim）としているが、段落 C001-P002 に同じ文がない" in text
     assert "E01-L003: 出どころの段落 C002-P002 がこの話の範囲の外" in text
     assert "E01-L004: 話し手 nobody が設定にない" in text
+
+
+def test_verbatim_ignores_a_trailing_period(named):
+    """原作の「まだ登れるの？」と澪は…… のような台詞に、脚本が句点を付けても、原作どおりとみなす。"""
+    p = named.project
+    script = p.script(1)
+    line = script.scenes[0].lines[2]          # 「階段は生きてる」と老人は答えた。
+    line.text = "階段は生きてる。"
+    assert "E01-L003" not in msgs(check_script(p, script))
+    line.text = "階段は死んでる。"
+    assert "E01-L003: 原作どおり" in msgs(check_script(p, script))
 
 
 def test_long_lines_and_pasted_narration_are_flagged(named):
@@ -170,6 +241,42 @@ def test_komas_run_right_to_left_and_gutters_show_the_order():
     assert right.x - (left.x + left.w) == pytest.approx(30)  # 左右のコマの間は狭い
     assert right.y - (top.y + top.h) == pytest.approx(56)    # 段の間は広い
     assert top.h == pytest.approx(right.h * 2)
+
+
+def test_balloons_move_off_the_busy_side_of_the_art():
+    from PIL import Image, ImageDraw
+    cfg = PageCfg()
+    rect = layout.Rect(100, 100, 1200, 600)
+    lines = [Line(kind="セリフ", who="a", text="まだ登れるの？"), Line(kind="セリフ", who="b", text="階段は生きてる")]
+    base = layout.place_balloons(rect, lines, cfg)
+    assert base[0].x > base[1].x and base[0].x + base[0].w > rect.x + rect.w * 0.9   # 何もなければ右上から
+
+    art = Image.new("RGB", (1200, 600), "white")                # 右半分に人物（黒い髪と線）、左半分は白い壁
+    d = ImageDraw.Draw(art)
+    d.ellipse((750, 20, 1150, 420), fill="black")
+    for x in range(700, 1200, 12):
+        d.line((x, 0, x, 600), fill="black")
+    moved = layout.settle_balloons(rect, base, art, cfg)
+    assert all(b.x + b.w < rect.x + 700 for b in moved)          # 白い壁のほうへ寄る
+    assert moved[0].x > moved[1].x                                # 並び（右が先）は変えない
+    assert all(rect.x <= b.x and b.x + b.w <= rect.x + rect.w and rect.y <= b.y and b.y + b.h <= rect.y + rect.h
+               for b in moved)
+
+    blank = Image.new("RGB", (1200, 600), "white")
+    still = layout.settle_balloons(rect, base, blank, cfg)
+    assert [(round(b.x), round(b.y)) for b in still] == [(round(b.x), round(b.y)) for b in base]   # 空いていれば動かさない
+
+
+def test_colored_art_is_made_monochrome_on_the_page():
+    from PIL import Image
+    cfg = PageCfg()
+    page = Page(num=1, rows=[Row(height=1, komas=[Koma(id="E01-P01-K1", scene="s", action="a")])])
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        art = Path(tmp) / "art.png"
+        Image.new("RGB", (400, 600), (20, 30, 160)).save(art)   # 紺色で返ってきた絵
+        r, g, b = layout.render_page(page, {"E01-P01-K1": art}, {}, cfg).getpixel((800, 1200))
+    assert r == g == b
 
 
 def test_columns_keep_punctuation_off_the_head():
@@ -282,12 +389,35 @@ def test_namer_and_editor_do_not_see_the_source(named):
     assert "十年前に灯を落とした" in fidelity["user"] and "肩までの黒髪" not in fidelity["user"]
 
 
+def test_sheet_goes_stale_when_the_character_or_the_backend_changes(named):
+    h, p = named, named.project
+    assert h.sheets() == []  # どれも新しい
+    mio = p.characters()["mio"]
+    mio.looks = ["短い黒髪"]
+    p.save_yaml(p.bible_dir / "characters" / "mio.yaml", mio)
+    assert not h.sheet_is_current("mio") and h.sheet_is_current("rojin")
+    h.approve("bible")
+    assert h.sheets() == ["mio"]  # 変わった人物の表だけを作り直す
+    cfg = p.root / "tankobon.yaml"  # 仮の絵で作った表を、本番の絵の参照に使わせない
+    cfg.write_text(cfg.read_text(encoding="utf-8").replace("backend: slate", 'backend: command\n  command: "x {out}"'), encoding="utf-8")
+    assert not Harness(Project(p.root), backend=fake_backend()).sheet_is_current("rojin")
+
+
 def test_koma_prompt_has_only_people_in_the_koma(named):
     koma, rect, script = named._koma("E01-P01-K2")  # 澪だけを描くコマ
     prompt, refs, w, h = named._draw_inputs(koma, rect, script)
     assert "紺のコート" in prompt and "白いひげ" not in prompt and "細い線の白黒" in prompt
     assert [r.parent.name for r in refs] == ["mio"]
     assert (w, h) == (int(rect.w), int(rect.h)) and f"{w}×{h}" in prompt
+
+
+def test_koma_prompt_has_only_what_can_be_seen(named):
+    koma, rect, script = named._koma("E01-P01-K2")
+    prompt = named._draw_inputs(koma, rect, script)[0]
+    assert "澪が塔を見上げる" in prompt and "肩までの黒髪" in prompt
+    script.scenes[0].time = "夕方"  # 場面の時は絵に見える。場所の説明だけでは、昼か夜かが決まらない
+    assert "夕方" in named._draw_inputs(koma, rect, script)[0]
+    assert "くだけた口調" not in prompt and "まだ登れるの" not in prompt and "mio" not in prompt
 
 
 # ---------- 脚本の批評 ----------
@@ -332,6 +462,63 @@ def test_take_limit_and_budget_are_enforced(named):
     assert p.ledger().spent == 5.0
     with pytest.raises(HarnessError, match="予算を超える"):
         named.draw("E01-P01-K3")
+
+
+def _figure_koma(h) -> None:
+    """1ページ目の最初のコマ（人物のいないコマ）を、図解のコマにする。"""
+    p = h.project
+    name = p.name(1)
+    name.pages[0].rows[0].komas[0].figure = True
+    p.save_yaml(p.name_path(1), name)
+    h.approve("name:1")
+
+
+def test_figure_koma_is_drawn_by_the_harness_without_the_image_backend(named):
+    from PIL import Image
+    p, fake = named.project, named.backend
+    _figure_koma(named)
+    p.config.image.unit_cost = 5.0
+    fake.queue("figure", Figure(shapes=[Shape(kind="線", points=[10, 50, 90, 50], weight="太"),
+                                        Shape(kind="文字", points=[50, 30], text="10m")], note="糸"))
+    fake.queue("critic_visual", Critique(issues=[Issue(severity="重大", problem="糸が浮いている")]))
+    r = named.draw("E01-P01-K1")
+    d = p.take_dir("E01-P01-K1", 1)
+    _, rect = named.komas(1)[0]
+    with Image.open(d / "art.png") as img:
+        assert img.size == (int(rect.w), int(rect.h))  # コマの形にぴったり描く
+        assert img.convert("L").getextrema() == (0, 255)  # 白い地に黒い線
+    assert (d / "figure.yaml").exists() and not (d / "prompt.md").exists()
+    assert r["cost"] == 0 and p.ledger().spent == 0  # 絵の生成を使わないので、金はかからない
+    assert r["blockers"] == ["[図] 糸が浮いている"]
+    named.draw("E01-P01-K1", redo=True)  # 描き直しでは、前の図と指摘を渡す
+    user = [c for c in fake.calls if c["role"] == "figure"][-1]["user"]
+    assert "糸が浮いている" in user and "10m" in user
+
+
+def test_figure_written_by_a_person_is_used_as_is(named):
+    p, fake = named.project, named.backend
+    _figure_koma(named)
+    koma, rect = named.komas(1)[0]
+    before = named.card_hash(koma, rect, p.script(1))
+    p.config.image.model = "another"  # 絵の生成を替えても、図は古くならない
+    assert named.card_hash(koma, rect, p.script(1)) == before
+    own = p.root / "figures" / "E01-P01-K1.yaml"
+    own.parent.mkdir()
+    own.write_text("shapes:\n- kind: 波\n  points: [10, 50, 90, 50]\n  waves: 4\n  amp: 10\n", encoding="utf-8")
+    assert named.card_hash(koma, rect, p.script(1)) != before  # 人が図を書いたら、描き直す
+    named.draw("E01-P01-K1")
+    assert not [c for c in fake.calls if c["role"] == "figure"]  # モデルには書かせない
+    assert "波" in (p.take_dir("E01-P01-K1", 1) / "figure.yaml").read_text(encoding="utf-8")
+    own.write_text("shapes:\n- kind: 円\n  points: [10, 50]\n", encoding="utf-8")
+    with pytest.raises(HarnessError, match="図として読めない"):
+        named.draw("E01-P01-K1")
+
+
+def test_figure_koma_cannot_have_people(named):
+    p = named.project
+    name = p.name(1)
+    name.pages[0].rows[1].komas[0].figure = True
+    assert "図解のコマ（figure）に人物は描けない" in msgs(check_name(p, p.script(1), name))
 
 
 def test_wrong_shape_blocks_accept(named):
@@ -458,7 +645,21 @@ def test_changing_a_line_makes_the_bound_pages_stale(named):
     p.save_yaml(p.script_path(1), script)
     h.approve("script:1"); h.approve("name:1")
     assert not h.bind_is_current(1)
-    assert h.next_action()[:2] == ("draw", "E01-P01-K3")  # 台詞を変えたコマだけが描き直しになる
+    assert h.next_action()[:2] == ("bind", "1")  # 台詞は絵の文面に入らない。描き直さず、組み直すだけで済む
+
+
+def test_approved_episode_is_not_done_once_its_art_goes_stale(named):
+    h, p = named, named.project
+    for k, _ in h.komas(1):
+        h.draw(k.id)
+        h.accept(k.id)
+    h.bind(1)
+    h.approve("episode:1")
+    assert h.episode_is_done(1)
+    cfg = p.root / "tankobon.yaml"  # 絵の作り方を変えると、全コマが描き直しになる
+    cfg.write_text(cfg.read_text(encoding="utf-8").replace("backend: slate", 'backend: command\n  command: "x {out}"'), encoding="utf-8")
+    h2 = Harness(Project(p.root), backend=fake_backend())
+    assert not h2.episode_is_done(1) and h2.next_action()[0] == "sheets"
 
 
 # ---------- モデルの出力の形 ----------

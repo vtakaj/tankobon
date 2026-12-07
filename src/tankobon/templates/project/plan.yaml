@@ -12,6 +12,7 @@ policy: ""
 audience: ""
 
 episode_pages: 16   # 1話のページ数（偶数）
+source_chars_per_page: 200   # マンガ1ページに入れる原作の字数の目安。話の区切りに使う
 episodes: 0         # 話数。0 ならシリーズ構成の案に任せる
 narration: true     # ナレーションの枠を使うか
 

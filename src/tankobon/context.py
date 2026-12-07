@@ -35,6 +35,13 @@ def render_character(c: Character) -> str:
     return "\n".join(f"- {k}：{v}" for k, v in rows if v)
 
 
+def render_look(c: Character) -> str:
+    """絵の生成に渡す人物。絵に見えることだけにする。読み、ID、役割、口調は絵にならず、文面を長くして効きを弱める。"""
+    looks = "、".join(x.removeprefix("（補）") for x in c.looks)  # 補ったかどうかは、描く側には関係がない
+    rows = [("名前", c.name), ("年齢", c.age), ("外見", looks), ("服装", c.costume)]
+    return "\n".join(f"- {k}：{v}" for k, v in rows if v)
+
+
 def render_bible(p: Project) -> str:
     people = "\n\n".join(render_character(c) for c in p.characters().values())
     places = "\n".join(f"- {x.id}（{x.name}）：{x.looks}" for x in p.places().values())
@@ -49,8 +56,15 @@ def render_plan(p: Project) -> str:
     return "\n".join(f"- {k}：{v}" for k, v in rows if v)
 
 
-def source_text(p: Project, chapters: list[str]) -> str:
-    return "\n\n".join(p.chapter_text(c).strip() for c in chapters)
+def source_text(p: Project, e: Episode) -> str:
+    return p.episode_text(e)
+
+
+def episode_range(e: Episode) -> str:
+    span = "、".join(e.chapters)
+    if e.start or e.end:
+        span += f"（{e.start or '章の頭'} から {e.end or '章の終わり'} まで）"
+    return span
 
 
 def render_line(l, names: dict[str, str]) -> str:
@@ -77,20 +91,34 @@ def digest_context(p: Project, chapter_id: str) -> str:
 
 def bible_context(p: Project) -> str:
     index = p.index()
-    chapters = "\n".join(f"- {c.id}「{c.title}」{c.chars} 字" for c in index.chapters)
+    plan = p.plan()
+    guide = (f"1話に入れる原作は {plan.episode_pages * plan.source_chars_per_page} 字ほど"
+             f"（{plan.episode_pages} ページ × 1ページ {plan.source_chars_per_page} 字）")
+    chapters = "\n".join(f"- {c.id}「{c.title}」{c.chars} 字、{c.paragraphs} 段落。{_running(p, c.id)}" for c in index.chapters)
     digests = "\n\n".join(f"## {c.id}\n" + (p.digests_dir / f"{c.id}.yaml").read_text(encoding="utf-8")
                           for c in index.chapters if (p.digests_dir / f"{c.id}.yaml").exists())
-    return join(tag("企画", render_plan(p)), tag("絵柄の仕様", p.look()), tag("章の一覧", chapters),
+    return join(tag("企画", render_plan(p)), tag("絵柄の仕様", p.look()), tag("分量の目安", guide), tag("章の一覧", chapters),
                 tag("章ごとの要約", digests))
+
+
+def _running(p: Project, chapter_id: str, step: int = 10) -> str:
+    """章の中で、どの段落までで何字になるか。話の区切りを字数で決めるための目盛り。"""
+    total, marks = 0, []
+    paras = list(p.paragraphs([chapter_id]).items())
+    for n, (i, text) in enumerate(paras, 1):
+        total += len(text)
+        if n % step == 0 and n != len(paras):
+            marks.append(f"{i.rsplit('-', 1)[1]}まで{total}字")
+    return "累計：" + "、".join(marks) if marks else ""
 
 
 def script_context(p: Project, ep: int, notes: str = "", current: str = "") -> str:
     e = episode(p, ep)
     prev = episode(p, ep - 1)
-    row = f"第{e.num}話「{e.title}」\n- 原作の章：{'、'.join(e.chapters)}\n- あらすじ：{e.summary}\n- 終わりの引き：{e.hook}"
+    row = f"第{e.num}話「{e.title}」\n- 原作の範囲：{episode_range(e)}\n- あらすじ：{e.summary}\n- 終わりの引き：{e.hook}"
     return join(tag("企画", render_plan(p)), render_bible(p),
                 tag("前の話のあらすじ", prev.summary if prev else ""), tag("この話", row),
-                tag("原作", source_text(p, e.chapters)), tag("今の脚本", current), tag("人の指示", notes))
+                tag("原作", source_text(p, e)), tag("今の脚本", current), tag("人の指示", notes))
 
 
 def _names(p: Project) -> dict[str, str]:
@@ -99,7 +127,7 @@ def _names(p: Project) -> dict[str, str]:
 
 def fidelity_context(p: Project, script: Script) -> str:
     e = episode(p, script.episode)
-    return join(tag("原作", source_text(p, e.chapters)), tag("脚本", render_script(script, _names(p))))
+    return join(tag("原作", source_text(p, e)), tag("脚本", render_script(script, _names(p))))
 
 
 def editor_context(p: Project, script: Script) -> str:
@@ -111,30 +139,49 @@ def name_context(p: Project, script: Script, notes: str = "", current: str = "")
                 tag("今のネーム", current), tag("人の指示", notes))
 
 
-def render_koma(p: Project, koma: Koma, script: Script) -> str:
+def render_koma(p: Project, koma: Koma, script: Script, speech: bool = True) -> str:
     names = _names(p)
     place = p.places().get(koma.place)
+    when = next((sc.time for sc in script.scenes if sc.id == koma.scene), "")
     rows = [("コマ", koma.id), ("サイズ", koma.size), ("アングル", koma.angle),
+            ("時（光と、窓の外の明るさはこれに合わせる）", when),
             ("場所", f"{place.name}。{place.looks}" if place else koma.place),
             ("描く人物（右から左の順）", "、".join(names.get(c, c) for c in koma.characters)),
             ("コマに描くもの", koma.action),
             ("このコマの台詞（表情の参考。文字は描かない）",
-             " ／ ".join(render_line(l, names) for l in koma_lines(koma, script)))]
+             " ／ ".join(render_line(l, names) for l in koma_lines(koma, script)) if speech else "")]
     return "\n".join(f"- {k}：{v}" for k, v in rows if v)
 
 
 def koma_prompt(p: Project, koma: Koma, script: Script, template: str, width: int, height: int) -> str:
-    """コマの絵を作らせる文面。描く人物の外見と、このコマの情報だけを入れる。"""
-    people = "\n\n".join(render_character(c) for i, c in p.characters().items() if i in koma.characters)
-    body = join(tag("絵柄の仕様", p.look()), tag("人物", people), tag("コマ", render_koma(p, koma, script)))
+    """コマの絵を作らせる文面。描く人物の見た目と、このコマに描くものだけを入れる。
+
+    台詞は入れない。表情と姿勢はネームの `action` に書いてある。台詞を入れると、絵の中に文字を
+    描かれやすく、言い回しを直しただけで絵が古くなる。
+    """
+    people = "\n\n".join(render_look(c) for i, c in p.characters().items() if i in koma.characters)
+    body = join(tag("絵柄の仕様", p.look()), tag("人物", people),
+                tag("コマ", render_koma(p, koma, script, speech=False)))
     return join(body, template.replace("{{width}}", str(width)).replace("{{height}}", str(height)))
 
 
+def figure_context(p: Project, koma: Koma, script: Script, width: int, height: int, previous: str = "") -> str:
+    """図解のコマの部品を書かせるための資料。コマに描くものと、そこに載る行、コマの形だけを渡す。"""
+    names = _names(p)
+    rows = [("コマ", koma.id), ("コマの形", f"横 {width} × 縦 {height}（px）。横は縦の {width / height:.2f} 倍"),
+            ("コマに描くもの", koma.action),
+            ("このコマに載る行（吹き出しや枠で別に載る。図の中には書かない）",
+             " ／ ".join(render_line(l, names) for l in koma_lines(koma, script)))]
+    return join(tag("コマ", "\n".join(f"- {k}：{v}" for k, v in rows if v)), tag("前の図と、その指摘", previous))
+
+
 def sheet_prompt(p: Project, c: Character, template: str) -> str:
-    return join(tag("絵柄の仕様", p.look()), tag("人物", render_character(c)), template)
+    return join(tag("絵柄の仕様", p.look()), tag("人物", render_look(c)), template)
 
 
 def visual_context(p: Project, koma: Koma, script: Script, sheets: list[str]) -> str:
+    if koma.figure:  # 図解のコマは、人物も絵柄も関わらない
+        return join(tag("コマ", render_koma(p, koma, script)), tag("画像の並び", "- 画像1：このコマの図"))
     people = "\n\n".join(render_character(c) for i, c in p.characters().items() if i in koma.characters)
     refs = "\n".join(f"- 画像{i}：{name} のキャラクター表" for i, name in enumerate(sheets, 2))
     return join(tag("絵柄の仕様", p.look()), tag("人物", people), tag("コマ", render_koma(p, koma, script)),

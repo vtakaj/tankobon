@@ -14,6 +14,7 @@ import yaml
 from pydantic import BaseModel
 
 from . import context as ctx
+from . import figure as fig
 from . import layout
 from .checks import Problem, check_bible, check_name, check_script, errors
 from .epub import EpubError, chapter_markdown, read_epub
@@ -28,6 +29,7 @@ from .models import (
     ChapterInfo,
     Critique,
     Digest,
+    Figure,
     Koma,
     Name,
     Script,
@@ -183,7 +185,8 @@ class Harness:
             raise HarnessError(f"人物 {char_id} が設定にない")
         if char_id and p.sheet_path(char_id).exists() and not redo:
             raise HarnessError(f"{char_id} のキャラクター表はすでにある。作り直すなら --redo を付ける")
-        todo = [char_id] if char_id else [c for c in people if redo or not p.sheet_path(c).exists()]
+        # 人物の設定、絵柄、絵の作り方が変わった表は古い。仮の絵で作った表を、本番の絵の参照に使わせない
+        todo = [char_id] if char_id else [c for c in people if redo or not self.sheet_is_current(c)]
         _, template = self._prompt("sheet")
         cost = p.config.image.unit_cost
         for cid in todo:
@@ -191,8 +194,21 @@ class Harness:
             prompt = ctx.sheet_prompt(p, people[cid], template)
             p.write(p.sheet_path(cid).with_name("sheet_prompt.md"), prompt + "\n")
             self.image.image(prompt=prompt, refs=[], out=p.sheet_path(cid), width=1600, height=1200)
+            p.write(p.sheet_path(cid).with_name("sheet.sha256"), self.sheet_hash(cid) + "\n")
             p.spend(f"キャラクター表 {cid}", cost)
         return todo
+
+    def sheet_hash(self, char_id: str) -> str:
+        """キャラクター表を決める入力（文面と、絵の作り方）のハッシュ。"""
+        p, img = self.project, self.project.config.image
+        data = {"prompt": ctx.sheet_prompt(p, p.characters()[char_id], self._prompt("sheet")[1]),
+                "backend": [img.backend, img.model, img.command]}
+        return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+    def sheet_is_current(self, char_id: str) -> bool:
+        sheet = self.project.sheet_path(char_id)
+        mark = sheet.with_name("sheet.sha256")
+        return sheet.exists() and mark.exists() and mark.read_text(encoding="utf-8").strip() == self.sheet_hash(char_id)
 
     # ---------- 脚本 ----------
 
@@ -321,9 +337,9 @@ class Harness:
             p.require_source()
             self._require_no_errors(check_bible(p), "設定とシリーズ構成")
         elif target == "sheets":
-            missing = [c for c in p.characters() if not p.sheet_path(c).exists()]
+            missing = [c for c in p.characters() if not self.sheet_is_current(c)]
             if missing:
-                raise HarnessError(f"キャラクター表がない人物がいる: {'、'.join(missing)}。`tankobon sheets` で作る")
+                raise HarnessError(f"キャラクター表がないか、古い人物がいる: {'、'.join(missing)}。`tankobon sheets` で作る")
         elif kind == "script" and num.isdigit():
             ep = int(num)
             self._require_no_errors(check_script(p, p.script(ep)), f"第{ep}話の脚本")
@@ -388,15 +404,49 @@ class Harness:
     def card_hash(self, koma: Koma, rect: layout.Rect, script: Script) -> str:
         """コマの絵を決める入力すべてのハッシュ。
 
-        絵の生成に渡す文面（絵柄、描く人物の設定、コマの情報、台詞）、キャラクター表、
+        絵の生成に渡す文面（絵柄、描く人物の見た目、コマに描くもの）、キャラクター表、
         コマの形、バックエンドのどれかが変わると値が変わり、そのコマの絵は古くなる。
         変わっていないコマは描き直さない。
         """
+        if koma.figure:
+            return self._figure_hash(koma, rect, script)
         prompt, refs, w, h = self._draw_inputs(koma, rect, script)
         img = self.project.config.image
         data = {"prompt": prompt, "sheets": [sha256_file(r) for r in refs], "size": [w, h],
                 "backend": [img.backend, img.model, img.command]}
         return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+    def _figure_override(self, koma: Koma) -> Path:
+        """人が書いた図。あれば、モデルに書かせずにこれを描く。"""
+        return self.project.root / "figures" / f"{koma.id}.yaml"
+
+    def _figure_hash(self, koma: Koma, rect: layout.Rect, script: Script) -> str:
+        """図解のコマの入力。絵の生成を使わないので、バックエンドを替えても古くならない。"""
+        p, own = self.project, self._figure_override(koma)
+        page = p.config.page
+        data = {"figure": ctx.figure_context(p, koma, script, int(rect.w), int(rect.h)), "task": self._prompt("figure"),
+                "font": [page.font, page.font_size], "own": sha256_file(own) if own.exists() else ""}
+        return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+    def _draw_figure(self, koma: Koma, rect: layout.Rect, script: Script, d: Path, last: int) -> None:
+        """図解のコマを描く。部品をモデルに書かせ（人が書いた図があればそれを使い）、ハーネスが線と文字にする。"""
+        p, own = self.project, self._figure_override(koma)
+        w, h = int(rect.w), int(rect.h)
+        if own.exists():
+            try:
+                figure = Figure.model_validate(yaml.safe_load(own.read_text(encoding="utf-8")))
+            except (ValueError, yaml.YAMLError) as e:
+                raise HarnessError(f"{own.relative_to(p.root)} を図として読めない: {e}") from e
+        else:
+            previous = ""
+            old = p.take_dir(koma.id, last) / "figure.yaml" if last else None
+            if old and old.exists():  # 描き直しでは、前の図と指摘を渡して直させる
+                notes = p.take_meta(koma.id, last).get("blockers") or []
+                previous = old.read_text(encoding="utf-8") + "\n指摘：\n" + "\n".join(f"- {x}" for x in notes)
+            figure = self._call("figure", "figure", ctx.figure_context(p, koma, script, w, h, previous), schema=Figure)
+        d.mkdir(parents=True, exist_ok=True)
+        p.save_yaml(d / "figure.yaml", figure.model_dump())
+        fig.render(figure, w, h, p.config.page.font_size, p.config.page.font).save(d / "art.png")
 
     def fresh_take(self, koma: Koma, rect: layout.Rect, script: Script) -> int | None:
         """今のネームで描いたテイクのうち、いちばん新しいもの。"""
@@ -426,15 +476,19 @@ class Harness:
         if len(nums) >= limit:
             raise HarnessError(f"{koma_id} のテイクが上限（{limit} 回）に達した。ネームを見直すか、"
                                "tankobon.yaml の budget.max_takes_per_koma を人が上げる")
-        cost = p.config.image.unit_cost
+        cost = 0.0 if koma.figure else p.config.image.unit_cost  # 図解のコマは、絵の生成を使わない
         self._require_budget(cost, koma_id)
-        n = (nums[-1] if nums else 0) + 1
+        last = nums[-1] if nums else 0
+        n = last + 1
         d = p.take_dir(koma_id, n)
         shutil.rmtree(d, ignore_errors=True)  # 途中で失敗したテイクの残り
-        prompt, refs, w, h = self._draw_inputs(koma, rect, script)
-        p.write(d / "prompt.md", prompt + "\n")
-        self.image.image(prompt=prompt, refs=refs, out=d / "art.png", width=w, height=h)
-        p.spend(f"{koma_id} take{n}", cost)
+        if koma.figure:
+            self._draw_figure(koma, rect, script, d, last)
+        else:
+            prompt, refs, w, h = self._draw_inputs(koma, rect, script)
+            p.write(d / "prompt.md", prompt + "\n")
+            self.image.image(prompt=prompt, refs=refs, out=d / "art.png", width=w, height=h)
+            p.spend(f"{koma_id} take{n}", cost)
         verdict = self._review_take(koma, rect, script, n)
         p.save_yaml(d / "take.yaml", {"koma": koma_id, "take": n, "card_hash": self.card_hash(koma, rect, script),
                                       "cost": cost, "at": now(), **verdict})
@@ -461,6 +515,10 @@ class Harness:
         critique = Critique()
         if "visual" not in cfg.critics:
             facts.append("絵の批評：設定で外している")
+        elif koma.figure:
+            critique = self._call("critic_visual", "critic_figure", ctx.visual_context(p, koma, script, []),
+                                  schema=Critique, images=[d / "art.png"])
+            blockers += [f"[図] {i.problem}" for i in critique.issues if i.severity == "重大"]
         elif cfg.image.backend == "slate":
             facts.append("絵の批評：仮の絵（slate）なので省いた")
         else:
@@ -523,6 +581,16 @@ class Harness:
         return rec.get("state") == self._bind_state(ep) and all(
             p.page_path(ep, page.num).exists() for page in p.name(ep).pages)
 
+    def episode_is_done(self, ep: int) -> bool:
+        """承認した話が、今も承認したときのままか。
+
+        承認のあとで絵の作り方、キャラクター表、ネームが変わると、コマの絵が古くなる。
+        ページのファイルは前のまま残るので、承認だけを見ると「完成」に見えてしまう。
+        """
+        p = self.project
+        return ep in p.ledger().episodes_done and p.approval_state(f"episode:{ep}") == "承認済み" \
+            and self.bind_is_current(ep)
+
     def bind(self, ep: int) -> dict:
         """採用した絵をコマにはめ、枠と吹き出しと文字を載せて、1話ぶんのページを作る。"""
         p = self.project
@@ -563,14 +631,13 @@ class Harness:
             return "bible", "", "原作を読み、設定とシリーズ構成の案を作る"
         if p.approval_state("bible") != "承認済み":
             return "human", "approve bible", "設定とシリーズ構成（bible/）を確かめ、直して承認する"
-        if any(not p.sheet_path(c).exists() for c in p.characters()):
-            return "sheets", "", "人物のキャラクター表を作る"
+        if any(not self.sheet_is_current(c) for c in p.characters()):
+            return "sheets", "", "人物のキャラクター表を作る（ないもの、古くなったもの）"
         if p.approval_state("sheets") != "承認済み":
             return "human", "approve sheets", "キャラクター表（assets/characters/）を確かめて承認する"
-        done = p.ledger().episodes_done
         for e in p.series().episodes:
             ep = e.num
-            if ep in done and p.approval_state(f"episode:{ep}") == "承認済み":
+            if self.episode_is_done(ep):
                 continue
             if not p.script_path(ep).exists():
                 return "script", str(ep), f"第{ep}話の脚本を作る"
@@ -602,7 +669,7 @@ class Harness:
         pages: list[BookPage] = []
         included = []
         for e in p.series().episodes:
-            if e.num not in p.ledger().episodes_done or p.approval_state(f"episode:{e.num}") != "承認済み":
+            if not self.episode_is_done(e.num):
                 break
             script = p.script(e.num)
             by_id = {l.id: l for l in script.lettered()}

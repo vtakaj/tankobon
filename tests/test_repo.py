@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "tankobon"
 
 # 下の層は、上の層を読み込まない。数字が小さいほど下
-LAYERS = {"models": 0, "project": 1, "epub": 2, "llm": 2, "media": 2, "layout": 3, "epubout": 3,
+LAYERS = {"models": 0, "project": 1, "epub": 2, "llm": 2, "media": 2, "layout": 3, "epubout": 3, "figure": 3,
           "checks": 4, "context": 5, "pipeline": 6, "cli": 7}
 
 
@@ -58,7 +58,7 @@ def test_backends_are_replaceable_and_checks_never_call_a_model():
         deps = internal_imports(path) - {top(path)}
         if top(path) in ("llm", "media"):       # 差し替える部品は、ハーネスの中身を知らない
             assert not deps, f"{path.relative_to(ROOT)} が {deps} を読み込んでいる"
-        if top(path) in ("checks", "layout", "context", "epubout", "epub"):  # 機械の検査と組版は、モデルを呼ばない
+        if top(path) in ("checks", "layout", "figure", "context", "epubout", "epub"):  # 機械の検査と組版は、モデルを呼ばない
             assert "llm" not in deps, f"{path.relative_to(ROOT)} が llm を読み込んでいる"
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 KOMA_ID = re.compile(r"^E(\d{2})-P(\d{2,3})-K(\d)$")
 PARA_ID = re.compile(r"^(C\d{3})-P\d{3}$")
@@ -64,6 +64,7 @@ class Plan(M):
     policy: str = Field("", description="脚色の方針。何を残し、何を削ってよいか")
     audience: str = ""
     episode_pages: int = Field(16, description="1話のページ数（偶数）")
+    source_chars_per_page: int = Field(200, description="マンガ1ページに入れる原作の字数の目安。話の区切りを決めるのに使う")
     episodes: int = Field(0, description="話数。0 なら構成の案に任せる")
     narration: bool = Field(True, description="ナレーションの枠を使うか")
     constraints: list[str] = Field(default_factory=list, description="内容の制約")
@@ -131,6 +132,24 @@ class Episode(M):
     num: int
     title: str = ""
     chapters: list[str] = Field(default_factory=list, description="この話にする章の ID")
+    start: str = Field("", description="最初の章を途中から始めるときの、最初の段落 ID。空なら章の頭から")
+    end: str = Field("", description="最後の章を途中で終えるときの、最後の段落 ID。空なら章の終わりまで")
+
+    @field_validator("start", "end")
+    @classmethod
+    def _para(cls, v: str) -> str:
+        if v and not PARA_ID.match(v):
+            raise ValueError(f"段落 ID の形（C001-P001）ではない: {v!r}")
+        return v
+
+    def covers(self, para_id: str) -> bool:
+        """この話の範囲に、段落が入っているか。段落 ID は桁をそろえてあるので、文字列で比べられる。"""
+        ch = chapter_of(para_id)
+        if ch not in self.chapters:
+            return False
+        if self.start and ch == self.chapters[0] and para_id < self.start:
+            return False
+        return not (self.end and ch == self.chapters[-1] and para_id > self.end)
     summary: str = ""
     hook: str = Field("", description="話の終わりの引き")
 
@@ -197,6 +216,8 @@ class Koma(M):
     characters: list[str] = Field(default_factory=list, description="コマに描く人物の ID")
     action: str = Field(description="コマに描くもの。誰が、どこで、どんな姿勢と表情で、何をしているか")
     lines: list[str] = Field(default_factory=list, description="このコマに載せる行の ID")
+    figure: bool = Field(False, description="図解のコマ（模式図、グラフ、式や数字を書いたメモ）なら true。"
+                                            "絵の生成には出さず、線と文字でハーネスが描く")
     beat: Literal["", "引き", "受け", "見せ場"] = Field(
         "", description="引き：めくらせるコマ。受け：めくった先の最初のコマ。見せ場：大きく見せるコマ")
 
@@ -220,6 +241,41 @@ class Name(M):
 
     def komas(self) -> list[Koma]:
         return [k for p in self.pages for k in p.komas()]
+
+
+# ---------- 図解 ----------
+
+FIGURE_POINTS = {"円": (3, 3), "文字": (2, 2), "四角": (4, 4), "波": (4, 4)}  # 部品ごとの points の個数（下限、上限）
+
+
+class Shape(M):
+    """図の部品。座標は、コマの左上を (0, 0)、右下を (100, 100) とする。x は右へ、y は下へ増える。"""
+    kind: Literal["線", "点線", "曲線", "波", "矢印", "両矢印", "四角", "円", "文字"]
+    points: list[float] = Field(description="x, y の順に並べた座標。線・点線・曲線・矢印・両矢印は通る点を2つ以上。"
+                                            "波は始点と終点。四角は向かい合う2つの角。円は中心と半径（半径はコマの高さを 100 とした値）。"
+                                            "文字は中心の1点")
+    text: str = Field("", description="文字のときの中身。横書きで載る。短くする")
+    weight: Literal["細", "中", "太"] = Field("中", description="線の太さ。文字のときは字の大きさ")
+    fill: Literal["なし", "白", "灰", "黒"] = Field("なし", description="四角と円の塗り")
+    waves: float = Field(0, description="波のときの、始点から終点までの山の数")
+    amp: float = Field(0, description="波のときの、山の高さ（中心の線から山の頂まで。y の単位）")
+
+    @model_validator(mode="after")
+    def _shape(self) -> Shape:
+        lo, hi = FIGURE_POINTS.get(self.kind, (4, 400))
+        n = len(self.points)
+        if not lo <= n <= hi or (self.kind != "円" and n % 2):
+            raise ValueError(f"{self.kind} の points の個数が違う（{n} 個）")
+        if self.kind == "文字" and not self.text.strip():
+            raise ValueError("文字の text が空")
+        if self.kind == "波" and (self.waves <= 0 or self.amp <= 0):
+            raise ValueError("波には waves（山の数）と amp（山の高さ）が要る")
+        return self
+
+
+class Figure(M):
+    shapes: list[Shape] = Field(default_factory=list, description="描く順。あとのものが上に重なる")
+    note: str = Field("", description="図で何を見せたか。1〜2文")
 
 
 # ---------- 批評 ----------

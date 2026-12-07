@@ -59,7 +59,7 @@ def cmd_status(args) -> None:
         ledger = p.ledger()
         for e in p.series().episodes:
             ep = e.num
-            if ep in ledger.episodes_done:
+            if h.episode_is_done(ep):
                 state = "完成"
             elif p.name_path(ep).exists():
                 script, komas = p.script(ep), h.komas(ep)
@@ -190,9 +190,9 @@ def cmd_cost(args) -> None:
         for e in p.series().episodes:
             if p.name_path(e.num).exists():
                 script = p.script(e.num)
-                rest += sum(1 for k, r in h.komas(e.num) if not h.is_accepted(k, r, script))
+                rest += sum(1 for k, r in h.komas(e.num) if not k.figure and not h.is_accepted(k, r, script))
     cap, unit = p.config.budget.max_cost, p.config.image.unit_cost
-    print(f"使った額: {p.ledger().spent:g}\nネームのある話の、残りのコマ: {rest} 個（見込み {rest * unit:g}）\n"
+    print(f"使った額: {p.ledger().spent:g}\nネームのある話の、絵を作るコマの残り: {rest} 個（見込み {rest * unit:g}）\n"
           f"上限: {f'{cap:g}' if cap else 'なし'}")
 
 
