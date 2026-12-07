@@ -144,6 +144,17 @@ def test_script_is_checked_against_the_source(named):
     assert "E01-L004: 話し手 nobody が設定にない" in text
 
 
+def test_verbatim_ignores_a_trailing_period(named):
+    """原作の「まだ登れるの？」と澪は…… のような台詞に、脚本が句点を付けても、原作どおりとみなす。"""
+    p = named.project
+    script = p.script(1)
+    line = script.scenes[0].lines[2]          # 「階段は生きてる」と老人は答えた。
+    line.text = "階段は生きてる。"
+    assert "E01-L003" not in msgs(check_script(p, script))
+    line.text = "階段は死んでる。"
+    assert "E01-L003: 原作どおり" in msgs(check_script(p, script))
+
+
 def test_long_lines_and_pasted_narration_are_flagged(named):
     p = named.project
     script = p.script(1)

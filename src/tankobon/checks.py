@@ -140,7 +140,8 @@ def check_script(p: Project, script: Script) -> list[Problem]:
                 if l.source not in paras:
                     where = "この話の範囲の外" if chapter_of(l.source) and chapter_of(l.source) not in ep.chapters else "原作にない"
                     E(l.id, f"出どころの段落 {l.source} が{where}")
-                elif l.verbatim and _norm(l.text) not in _norm(paras[l.source]):
+                # 台詞の最後の句点は比べない。原作は「……です」と閉じ、吹き出しでは「……です。」と書くことがある
+                elif l.verbatim and _norm(l.text).rstrip("。") not in _norm(paras[l.source]):
                     E(l.id, f"原作どおり（verbatim）としているが、段落 {l.source} に同じ文がない")
             elif l.verbatim:
                 E(l.id, "原作どおり（verbatim）としているが、出どころの段落がない")
