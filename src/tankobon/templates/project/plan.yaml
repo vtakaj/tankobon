@@ -1,0 +1,19 @@
+# 企画。人が決める。埋めたら `tankobon approve plan`
+title: ""
+author: ""     # 原作者
+
+# 原作をマンガにしてよい根拠。空のままでは先へ進めない
+rights:
+  basis: ""   # 自作 / パブリックドメイン / 許諾済み
+  note: ""    # 補足（著者の没年、許諾の相手と範囲 など）
+
+# 脚色の方針。何を残し、何を削ってよいか
+policy: ""
+audience: ""
+
+episode_pages: 16   # 1話のページ数（偶数）
+episodes: 0         # 話数。0 ならシリーズ構成の案に任せる
+narration: true     # ナレーションの枠を使うか
+
+constraints: []        # 内容の制約
+open_questions: []     # まだ決まっていないこと

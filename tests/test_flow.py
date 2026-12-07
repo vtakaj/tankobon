@@ -1,24 +1,24 @@
 from __future__ import annotations
 
-import shutil
+import zipfile
+from xml.etree import ElementTree as ET
 
 import pytest
 import yaml
 
-from openanimator import context as ctx
-from openanimator.checks import check_bible, check_board, check_script, errors
-from openanimator.epub import EpubError, read_epub
-from openanimator.llm.base import strict_schema
-from openanimator.models import BibleProposal, Board, Critique, Issue, Script
-from openanimator.project import HarnessError
+from tankobon import context as ctx
+from tankobon import layout
+from tankobon.checks import check_bible, check_name, check_script, errors
+from tankobon.epub import EpubError, read_epub
+from tankobon.llm.base import strict_schema
+from tankobon.models import BibleProposal, Critique, Issue, Koma, Line, Name, Page, Row, Script
+from tankobon.project import HarnessError, PageCfg
 
 from conftest import CH2_ONLY, make_epub
 
-needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg がない")
 
-
-def msgs(problems) -> str:
-    return "\n".join(str(p) for p in errors(problems))
+def msgs(problems, level="エラー") -> str:
+    return "\n".join(str(p) for p in problems if p.level == level)
 
 
 # ---------- 取込 ----------
@@ -38,9 +38,8 @@ def test_drm_epub_is_refused(tmp_path):
     enc = ('<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
            '<EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#">'
            '<EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/></EncryptedData></encryption>')
-    path = make_epub(tmp_path / "drm.epub", {"META-INF/encryption.xml": enc})
     with pytest.raises(EpubError, match="DRM"):
-        read_epub(path)
+        read_epub(make_epub(tmp_path / "drm.epub", {"META-INF/encryption.xml": enc}))
 
 
 def test_font_obfuscation_is_not_drm(tmp_path):
@@ -66,45 +65,49 @@ def test_plan_without_rights_cannot_be_approved(harness):
         harness.approve("plan")
 
 
-def test_look_with_todo_cannot_be_approved(harness):
-    harness.project.look_path.write_text("TODO\n", encoding="utf-8")
+def test_plan_needs_even_pages_and_a_decided_look(harness):
+    p = harness.project
+    p.plan_path.write_text('title: "x"\npolicy: "y"\nrights:\n  basis: "自作"\nepisode_pages: 15\n', encoding="utf-8")
+    with pytest.raises(HarnessError, match="偶数"):
+        harness.approve("plan")
+    p.plan_path.write_text('title: "x"\npolicy: "y"\nrights:\n  basis: "自作"\n', encoding="utf-8")
+    p.look_path.write_text("TODO\n", encoding="utf-8")
     with pytest.raises(HarnessError, match="TODO"):
         harness.approve("plan")
 
 
-def test_bible_needs_approved_plan(harness):
+def test_each_stage_needs_the_one_before(harness):
+    h = harness
     with pytest.raises(HarnessError, match="企画が承認されていない"):
-        harness.bible()
-
-
-def test_script_needs_approved_bible(harness):
-    harness.approve("plan")
-    harness.bible()
+        h.bible()
+    h.approve("plan")
+    h.bible()
     with pytest.raises(HarnessError, match="設定とシリーズ構成が承認されていない"):
-        harness.make_script(1)
+        h.make_script(1)
+    h.approve("bible")
+    with pytest.raises(HarnessError, match="キャラクター表がない人物がいる: mio、rojin"):
+        h.approve("sheets")
+    assert h.sheets() == ["mio", "rojin"]
+    h.make_script(1)
+    with pytest.raises(HarnessError, match="脚本が承認されていない"):
+        h.make_name(1)
+    h.approve("script:1")
+    h.make_name(1)
+    h.approve("name:1")
+    with pytest.raises(HarnessError, match="キャラクター表が承認されていない"):
+        h.draw("E01-P01-K1")
 
 
-def test_cast_needs_sheets_and_voices(harness):
-    harness.approve("plan")
-    harness.bible()
-    harness.approve("bible")
-    with pytest.raises(HarnessError, match="設定画がない"):
-        harness.approve("cast")
-    assert harness.cast() == ["mio", "rojin"]
-    with pytest.raises(HarnessError, match="声が割り当てられていない: mio、rojin、narrator"):
-        harness.approve("cast")
-
-
-def test_editing_after_approval_invalidates_it(boarded):
-    p = boarded.project
+def test_editing_after_approval_invalidates_it(named):
+    p = named.project
     path = p.script_path(1)
     path.write_text(path.read_text(encoding="utf-8") + "\n# 書き換えた\n", encoding="utf-8")
     assert p.approval_state("script:1") == "変更あり"
     with pytest.raises(HarnessError, match="脚本が承認のあとに書き換えられている"):
-        boarded.shoot("E01-C001")
+        named.draw("E01-P01-K1")
 
 
-# ---------- 機械検査 ----------
+# ---------- 設定と脚本の機械検査 ----------
 
 def test_bible_must_place_or_omit_every_chapter(harness):
     harness.approve("plan")
@@ -119,223 +122,348 @@ def test_bible_must_place_or_omit_every_chapter(harness):
         harness.approve("bible")
 
 
-def test_script_ids_are_assigned_by_harness(boarded):
-    script = boarded.project.script(1)
+def test_ids_are_assigned_by_harness(named):
+    p = named.project
+    script, name = p.script(1), p.name(1)
     assert script.scenes[0].id == "E01-S01"
     assert [l.id for l in script.lines()] == ["E01-L001", "E01-L002", "E01-L003", "E01-L004"]
+    assert [page.num for page in name.pages] == [1, 2]
+    assert [k.id for k in name.komas()] == ["E01-P01-K1", "E01-P01-K2", "E01-P01-K3",
+                                            "E01-P02-K1", "E01-P02-K2", "E01-P02-K3"]
 
 
-def test_script_verbatim_and_range_are_checked(boarded):
-    p = boarded.project
+def test_script_is_checked_against_the_source(named):
+    p = named.project
     script = p.script(1)
-    script.scenes[0].lines[1].text = "まだ登れるかな？"          # 原作どおりと言いながら違う
-    script.scenes[0].lines[2].source = "C002-P002"              # 第2話の範囲の段落
-    script.scenes[0].lines[3].who, script.scenes[0].lines[3].kind = "nobody", "セリフ"
+    lines = script.scenes[0].lines
+    lines[1].text = "まだ登れるかな？"                  # 原作どおりと言いながら違う
+    lines[2].source = "C002-P002"                      # 第2話の範囲の段落
+    lines[3].who, lines[3].kind = "nobody", "セリフ"
     text = msgs(check_script(p, script))
     assert "E01-L002: 原作どおり（verbatim）としているが、段落 C001-P002 に同じ文がない" in text
     assert "E01-L003: 出どころの段落 C002-P002 がこの話の範囲の外" in text
     assert "E01-L004: 話し手 nobody が設定にない" in text
 
 
-def test_board_must_carry_every_spoken_line_and_fit_the_voice(boarded):
-    p = boarded.project
-    script, board = p.script(1), p.board(1)
-    assert not errors(check_board(p, script, board))
-    board.cuts[2].lines = []
-    board.cuts[1].seconds = 1.0
-    board.cuts[0].characters = ["ghost"]
-    text = msgs(check_board(p, script, board))
-    assert "行 E01-L003（階段は生きてる）がどのカットにも乗っていない" in text
-    assert "E01-C002: 声が尺に収まらない見込み" in text
-    assert "E01-C001: 人物 ghost が、シーン E01-S01 の場にいる人物に入っていない" in text
+def test_long_lines_and_pasted_narration_are_flagged(named):
+    p = named.project
+    script = p.script(1)
+    lines = script.scenes[0].lines
+    lines[1].text, lines[1].verbatim = "あ" * 31, False
+    lines[0].kind = "ナレーション"  # 地の文を、そのまま語りの枠に入れた
+    lines[2].kind = "モノローグ"
+    problems = check_script(p, script)
+    assert "E01-L002: 31 字ある。吹き出し1つは 30 字まで" in msgs(problems)
+    assert "がナレーションとモノローグ" in msgs(problems, "警告")
 
 
-def test_board_total_length_is_checked(boarded):
-    p = boarded.project
-    board = p.board(1)
-    for c in board.cuts:
-        c.seconds = 8
-    assert "尺の合計が 24 秒で、目安（7〜13 秒）から外れている" in msgs(check_board(p, p.script(1), board))
+# ---------- 紙面の計算 ----------
+
+def test_komas_run_right_to_left_and_gutters_show_the_order():
+    cfg = PageCfg()
+    k = lambda **kw: Koma(scene="s", action="a", **kw)
+    page = Page(num=1, rows=[Row(height=2, komas=[k()]), Row(height=1, komas=[k(width=2), k(width=1)])])
+    top, right, left = layout.koma_rects(page, cfg)
+    assert (top.x, top.y, top.w) == (90, 90, 1420)
+    assert right.x > left.x                                  # 段の中の1つ目のコマが右
+    assert right.w == pytest.approx(left.w * 2)
+    assert left.x == pytest.approx(90) and right.x + right.w == pytest.approx(1600 - 90)
+    assert right.x - (left.x + left.w) == pytest.approx(30)  # 左右のコマの間は狭い
+    assert right.y - (top.y + top.h) == pytest.approx(56)    # 段の間は広い
+    assert top.h == pytest.approx(right.h * 2)
+
+
+def test_columns_keep_punctuation_off_the_head():
+    assert layout.columns("まだ登れるの？", 8) == ["まだ登れるの？"]
+    assert layout.columns("これは、あなたのお母さんのだ", 8) == ["これは、あなたの", "お母さんのだ"]
+    assert layout.columns("あいうえおかきく。けこ", 8) == ["あいうえおかきく。", "けこ"]
+
+
+# ---------- ネームの機械検査 ----------
+
+def edit_name(named, fn) -> str:
+    p = named.project
+    name = p.name(1)
+    fn(name)
+    return msgs(check_name(p, p.script(1), name))
+
+
+def test_good_name_passes(named):
+    p = named.project
+    assert not errors(check_name(p, p.script(1), p.name(1)))
+
+
+def test_name_must_carry_every_line_once_in_order(named):
+    def drop(name):
+        name.pages[0].rows[1].komas[1].lines = []
+    assert "行 E01-L003（階段は生きてる）がどのコマにも載っていない" in edit_name(named, drop)
+
+    def swap(name):
+        a, b = name.pages[0].rows[1].komas
+        a.lines, b.lines = b.lines, a.lines
+    assert "E01-P01-K3: 行 E01-L002 の順が脚本と入れ替わっている" in edit_name(named, swap)
+
+
+def test_page_count_and_koma_count_are_limited(named):
+    def one_more(name):
+        name.pages.append(name.pages[1].model_copy(deep=True))
+        name.pages[2].num = 3
+    text = edit_name(named, one_more)
+    assert "3 ページで、目安（2〜2 ページ）から外れている" in text
+    assert "ページ数は偶数にする" in text
+
+    def crowd(name):
+        row = name.pages[1].rows[1]
+        row.komas = [row.komas[0].model_copy(deep=True) for _ in range(4)]
+        name.pages[1].rows += [row.model_copy(deep=True) for _ in range(4)]
+    text = edit_name(named, crowd)
+    assert "2ページ: コマが 21 個ある。1ページは 8 コマまで" in text
+    assert "2ページ: 段が 6 段ある。4 段まで" in text and "1段にコマが 4 個ある。3 個まで" in text
+
+
+def test_hiki_and_uke_must_sit_at_the_page_turn(named):
+    def move(name):
+        name.pages[0].rows[1].komas[1].beat = ""
+        name.pages[0].rows[1].komas[0].beat = "引き"   # 左ページの最後のコマではない
+        name.pages[1].rows[0].komas[0].beat = ""
+        name.pages[1].rows[1].komas[1].beat = "受け"   # 右ページの最初のコマではなく、いちばん大きくもない
+    text = edit_name(named, move)
+    assert "E01-P01-K2: 「引き」は、左ページ（奇数ページ）の最後のコマに置く" in text
+    assert "E01-P02-K3: 「受け」は、右ページ（偶数ページ）の最初のコマに置く" in text
+    assert "E01-P02-K3: 「受け」なのに、このページでいちばん大きいコマではない" in text
+
+
+def test_missing_hiki_and_equal_komas_are_warned(named):
+    p = named.project
+    name = p.name(1)
+    name.pages += [x.model_copy(deep=True) for x in name.pages]
+    for i, page in enumerate(name.pages, 1):
+        page.num = i
+        for k in page.komas():
+            k.beat, k.lines = "", []
+    name.pages[3].rows = [Row(height=1, komas=[Koma(scene="E01-S01", action="a"), Koma(scene="E01-S01", action="b")])
+                          for _ in range(2)]
+    text = msgs(check_name(p, p.script(1), name), "警告")
+    assert "「引き」が 0 か所（めくりは 1 回）" in text
+    assert "4ページ: コマがすべて同じ大きさ" in text
+
+
+def test_balloons_must_fit_the_koma_and_speakers_stand_in_reading_order(named):
+    p = named.project
+
+    def squeeze(name):
+        a, b = name.pages[0].rows[1].komas
+        a.lines, b.lines = ["E01-L002", "E01-L003"], []
+        a.characters = ["rojin", "mio"]   # 先に話す澪が左にいる
+    assert "話す順と立ち位置が逆" in msgs(check_name(p, p.script(1), (lambda n: (squeeze(n), n)[1])(p.name(1))), "警告")
+
+    p.config.page.font_size = 150  # 文字が大きすぎて、吹き出しがコマに入らない
+    assert "E01-P01-K2: 吹き出しがコマに収まらない" in msgs(check_name(p, p.script(1), p.name(1)))
+    p.config.page.font_size, p.config.name.max_balloon_area = 34, 0.05
+    assert "（5% まで）。絵が見えなくなる" in msgs(check_name(p, p.script(1), p.name(1)))
 
 
 # ---------- 渡す情報 ----------
 
-def test_scriptwriter_sees_only_this_episodes_chapters(boarded):
-    p = boarded.project
+def test_scriptwriter_sees_only_this_episodes_chapters(named):
+    p = named.project
     assert CH2_ONLY not in ctx.script_context(p, 1)
     assert CH2_ONLY in ctx.script_context(p, 2)
-    sent = [c for c in boarded.backend.calls if c["role"] == "scriptwriter"]
+    sent = [c for c in named.backend.calls if c["role"] == "scriptwriter"]
     assert sent and all(CH2_ONLY not in c["user"] for c in sent)
 
 
-def test_director_does_not_see_the_source(boarded):
-    sent = [c for c in boarded.backend.calls if c["role"] == "director"]
-    assert sent and all("十年前に灯を落とした" not in c["user"] for c in sent)
+def test_namer_and_editor_do_not_see_the_source(named):
+    for role in ("namer", "critic_editor"):
+        sent = [c for c in named.backend.calls if c["role"] == role]
+        assert sent and all("十年前に灯を落とした" not in c["user"] for c in sent), role
+    editor = [c for c in named.backend.calls if c["role"] == "critic_editor"][0]
+    assert "肩までの黒髪" not in editor["user"]  # 編集者役は、脚本だけを読む
+    fidelity = [c for c in named.backend.calls if c["role"] == "critic_fidelity"][0]
+    assert "十年前に灯を落とした" in fidelity["user"] and "肩までの黒髪" not in fidelity["user"]
 
 
-def test_frame_prompt_has_only_people_in_the_cut(boarded):
-    p = boarded.project
-    cut = p.board(1).cuts[1]  # 澪だけが映る
-    prompt = ctx.frame_prompt(p, cut, p.script(1), "描いて")
-    assert "紺のコート" in prompt and "白いひげ" not in prompt
-    assert "水彩ふう" in prompt
+def test_koma_prompt_has_only_people_in_the_koma(named):
+    koma, rect, script = named._koma("E01-P01-K2")  # 澪だけを描くコマ
+    prompt, refs, w, h = named._draw_inputs(koma, rect, script)
+    assert "紺のコート" in prompt and "白いひげ" not in prompt and "細い線の白黒" in prompt
+    assert [r.parent.name for r in refs] == ["mio"]
+    assert (w, h) == (int(rect.w), int(rect.h)) and f"{w}×{h}" in prompt
 
 
 # ---------- 脚本の批評 ----------
 
-def test_fidelity_blocker_stops_script_approval(harness):
+def test_critic_blocker_stops_script_approval(harness):
     h = harness
     h.approve("plan"); h.bible(); h.approve("bible")
-    h.backend.queue("critic_fidelity", Critique(
-        issues=[Issue(severity="重大", where="E01-L003", problem="老人が原作にない約束をしている")], summary="食い違いあり"))
+    h.backend.queue("critic_editor", Critique(
+        issues=[Issue(severity="重大", where="E01-L003", problem="老人が誰なのか、脚本だけでは分からない")], summary="伝わらない"))
     r = h.make_script(1)
-    assert r["blockers"] == ["[原作との照合] 老人が原作にない約束をしている"]
-    with pytest.raises(HarnessError, match="原作との照合で重大な指摘"):
+    assert r["blockers"] == ["[編集者の読み] 老人が誰なのか、脚本だけでは分からない"]
+    with pytest.raises(HarnessError, match="批評の重大な指摘"):
         h.approve("script:1")
     with pytest.raises(HarnessError, match="--reason"):
         h.approve("script:1", force=True)
-    h.approve("script:1", force=True, reason="次の話で回収する")
+    h.approve("script:1", force=True, reason="次のコマの絵で分かる")
     rec = yaml.safe_load((h.project.meta / "approvals.yaml").read_text(encoding="utf-8"))["script:1"]
-    assert rec["forced"] and rec["reason"] == "次の話で回収する"
+    assert rec["forced"] and rec["reason"] == "次のコマの絵で分かる"
 
 
-def test_fidelity_critic_does_not_see_the_bible(harness):
-    h = harness
-    h.approve("plan"); h.bible(); h.approve("bible")
-    h.make_script(1)
-    sent = [c for c in h.backend.calls if c["role"] == "critic_fidelity"]
-    assert sent and "肩までの黒髪" not in sent[0]["user"] and "十年前に灯を落とした" in sent[0]["user"]
+# ---------- 作画 ----------
 
-
-# ---------- 素材 ----------
-
-def test_shoot_makes_frame_and_voices_and_records_them(boarded):
-    r = boarded.shoot("E01-C002")
-    d = boarded.project.take_dir("E01-C002", 1)
+def test_draw_makes_art_in_the_koma_shape_and_records_it(named):
+    r = named.draw("E01-P01-K2")
+    d = named.project.take_dir("E01-P01-K2", 1)
     assert r["take"] == 1 and not r["blockers"]
-    assert (d / "frame.png").exists() and (d / "E01-L002.wav").exists() and (d / "prompt.md").exists()
+    assert (d / "art.png").exists() and (d / "prompt.md").exists()
     assert "仮の絵（slate）なので省いた" in (d / "review.md").read_text(encoding="utf-8")
-    with pytest.raises(HarnessError, match="今の絵コンテで作ったテイクがある"):
-        boarded.shoot("E01-C002")
+    with pytest.raises(HarnessError, match="今のネームで描いたテイクがある"):
+        named.draw("E01-P01-K2")
 
 
-def test_take_limit_and_budget_are_enforced(boarded):
-    p = boarded.project
-    p.config.budget.max_takes_per_cut = 2
-    boarded.shoot("E01-C001")
-    boarded.shoot("E01-C001", redo=True)
+def test_take_limit_and_budget_are_enforced(named):
+    p = named.project
+    p.config.budget.max_takes_per_koma = 2
+    named.draw("E01-P01-K1")
+    named.draw("E01-P01-K1", redo=True)
     with pytest.raises(HarnessError, match="上限（2 回）"):
-        boarded.shoot("E01-C001", redo=True)
+        named.draw("E01-P01-K1", redo=True)
     p.config.image.unit_cost, p.config.budget.max_cost = 5.0, 8.0
-    boarded.shoot("E01-C002")
+    named.draw("E01-P01-K2")
     assert p.ledger().spent == 5.0
     with pytest.raises(HarnessError, match="予算を超える"):
-        boarded.shoot("E01-C003")
+        named.draw("E01-P01-K3")
 
 
-def test_voice_longer_than_cut_blocks_accept(boarded):
-    from openanimator.media.local import SilenceVoice
-    boarded.media.voice = SilenceVoice(chars_per_sec=1.0)  # 実際の声が、見込みより遅かった
-    r = boarded.shoot("E01-C002")
-    assert "声が尺に収まらない" in r["blockers"][0]
-    with pytest.raises(HarnessError, match="重大な指摘が残っている"):
-        boarded.accept("E01-C002")
-    with pytest.raises(HarnessError, match="--reason"):
-        boarded.accept("E01-C002", force=True)
-    boarded.accept("E01-C002", force=True, reason="V コンなので")
-    assert boarded.project.ledger().adopted["E01-C002"].forced
+def test_wrong_shape_blocks_accept(named):
+    from PIL import Image
 
+    class Wide:
+        name = "wide"
 
-def test_empty_voice_blocks_accept(boarded):
-    import wave
-
-    class Mute:
-        name = "mute"
-
-        def speak(self, *, text, voice, out):  # 失敗したのに、中身のないファイルを書いて正常に終わる
+        def image(self, *, prompt, refs, out, width, height):  # 頼んだ形を無視して、横長で返す
             out.parent.mkdir(parents=True, exist_ok=True)
-            with wave.open(str(out), "wb") as w:
-                w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)
+            Image.new("RGB", (1024, 256), "gray").save(out)
 
-    boarded.media.voice = Mute()
-    assert boarded.shoot("E01-C002")["blockers"] == ["声が空（長さ 0 秒）: E01-L002"]
-
-
-def test_editing_one_cut_invalidates_only_that_cut(boarded):
-    p = boarded.project
-    for c in ("E01-C001", "E01-C002"):
-        boarded.shoot(c)
-        boarded.accept(c)
-    board = p.board(1)
-    board.cuts[0].action = "夕暮れの岬に立つ灯台"
-    p.save_yaml(p.board_path(1), board)
-    boarded.approve("board:1")
-    script, board = p.script(1), p.board(1)
-    assert not boarded.is_accepted(board.cuts[0], script)   # 直したカットは作り直し
-    assert boarded.is_accepted(board.cuts[1], script)       # 直していないカットはそのまま
-    assert boarded.next_action()[:2] == ("shoot", "E01-C001")
+    named._image = Wide()
+    r = named.draw("E01-P01-K1")
+    assert "絵の縦横比がコマと違う" in r["blockers"][0]
+    with pytest.raises(HarnessError, match="重大な指摘が残っている"):
+        named.accept("E01-P01-K1")
+    with pytest.raises(HarnessError, match="--reason"):
+        named.accept("E01-P01-K1", force=True)
+    named.accept("E01-P01-K1", force=True, reason="端が切れてもよい絵")
+    assert named.project.ledger().adopted["E01-P01-K1"].forced
 
 
-def test_visual_critic_gets_frame_and_sheets(boarded):
-    boarded.project.config.image.backend = "command"  # 本番の絵のつもりにする（作るのは slate のまま）
-    boarded.backend.queue("critic_visual", Critique(
-        issues=[Issue(severity="重大", problem="髪の色が設定画と違う")], summary="別人に見える"))
-    r = boarded.shoot("E01-C002")
-    assert r["blockers"] == ["[絵] 髪の色が設定画と違う"]
-    call = [c for c in boarded.backend.calls if c["role"] == "critic_visual"][0]
-    assert [i.rsplit("/", 1)[-1] for i in call["images"]] == ["frame.png", "sheet.png"]
+def test_visual_critic_gets_art_and_sheets(named):
+    named.project.config.image.backend = "command"  # 本番の絵のつもりにする（描くのは slate のまま）
+    named.approve("name:1")
+    named.backend.queue("critic_visual", Critique(
+        issues=[Issue(severity="重大", problem="吹き出しが絵に描かれている")], summary="文字が入っている"))
+    r = named.draw("E01-P01-K2")
+    assert r["blockers"] == ["[絵] 吹き出しが絵に描かれている"]
+    call = [c for c in named.backend.calls if c["role"] == "critic_visual"][0]
+    assert [i.rsplit("/", 1)[-1] for i in call["images"]] == ["art.png", "sheet.png"]
+
+
+def test_editing_one_koma_invalidates_only_that_koma(named):
+    p = named.project
+    for k in ("E01-P01-K1", "E01-P01-K2"):
+        named.draw(k)
+        named.accept(k)
+    name = p.name(1)
+    name.pages[0].rows[0].komas[0].action = "夕暮れの岬に立つ灯台"
+    p.save_yaml(p.name_path(1), name)
+    named.approve("name:1")
+    script = p.script(1)
+    (k1, r1), (k2, r2) = named.komas(1)[:2]
+    assert not named.is_accepted(k1, r1, script)   # 直したコマは描き直し
+    assert named.is_accepted(k2, r2, script)       # 直していないコマはそのまま
+    assert named.next_action()[:2] == ("draw", "E01-P01-K1")
 
 
 # ---------- 通し ----------
 
-def test_next_action_walks_the_whole_pipeline(harness):
-    h = harness
-    assert h.next_action()[:2] == ("human", "approve plan")
-    h.approve("plan")
-    assert h.next_action()[0] == "bible"
-    h.bible()
-    assert h.next_action()[:2] == ("human", "approve bible")
-    h.approve("bible")
-    assert h.next_action()[0] == "cast"
-    h.cast()
-    assert h.next_action()[:2] == ("human", "approve cast")
-
-
-@needs_ffmpeg
-def test_full_flow_to_exported_video(boarded, capsys):
-    from openanimator.cli import main
-    from openanimator.edit import duration
-    h, p = boarded, boarded.project
-    with pytest.raises(HarnessError, match="まだ採用されていないカット"):
-        h.edit(1)
-    for c in p.board(1).cuts:
-        h.shoot(c.id)
-        h.accept(c.id)
-    assert h.next_action()[:2] == ("edit", "1")
-    with pytest.raises(HarnessError, match="今の採用テイクで編集されていない"):
+def test_full_flow_to_fixed_layout_epub(named, capsys):
+    from PIL import Image
+    from tankobon.cli import main
+    h, p = named, named.project
+    with pytest.raises(HarnessError, match="まだ採用されていないコマ"):
+        h.bind(1)
+    for k, _ in h.komas(1):
+        h.draw(k.id)
+        h.accept(k.id)
+    assert h.next_action()[:2] == ("bind", "1")
+    with pytest.raises(HarnessError, match="ページに組まれていない"):
         h.approve("episode:1")
-    r = h.edit(1)
-    assert abs(duration(r["path"]) - 9.0) < 0.3 and not r["extended"]
-    srt = p.episode_path(1).with_suffix(".srt").read_text(encoding="utf-8")
-    assert "00:00:03,300 --> " in srt and "まだ登れるの？" in srt  # 2カット目の頭から 0.3 秒後
+    assert h.bind(1)["pages"] == 2
+    with Image.open(p.page_path(1, 1)) as img:
+        assert img.size == (1600, 2400)
+        assert img.getpixel((10, 10)) == (255, 255, 255)      # 余白は白
+        assert img.getpixel((800, 92)) == (0, 0, 0)           # コマの枠線
     assert h.next_action()[:2] == ("human", "approve episode:1")
     h.approve("episode:1")
     assert h.next_action()[:2] == ("script", "2")
-    h.make_script(2); h.approve("script:2"); h.make_board(2); h.approve("board:2")
-    for c in p.board(2).cuts:
-        h.shoot(c.id)
-        h.accept(c.id)
-    h.edit(2)
+    h.make_script(2); h.approve("script:2"); h.make_name(2); h.approve("name:2")
+    for k, _ in h.komas(2):
+        h.draw(k.id)
+        h.accept(k.id)
+    h.bind(2)
+
+    r = h.export()                      # 第2話はまだ承認していないので、第1話だけが入る
+    assert (r["episodes"], r["pages"], r["auto_cover"]) == ([1], 2, True)
     h.approve("episode:2")
     assert h.next_action()[0] == "done"
-    assert [x.name for x in h.export()] == ["岬の灯台_第1話.mp4", "岬の灯台_第1話.srt", "岬の灯台_第2話.mp4", "岬の灯台_第2話.srt"]
+    r = h.export()
+    assert (r["episodes"], r["pages"]) == ([1, 2], 4) and r["path"].name == "岬の灯台.epub"
+
+    with zipfile.ZipFile(r["path"]) as z:
+        first = z.infolist()[0]
+        assert first.filename == "mimetype" and first.compress_type == zipfile.ZIP_STORED
+        assert z.read("mimetype") == b"application/epub+zip"
+        opf = ET.fromstring(z.read("OEBPS/content.opf"))
+        ns = {"o": "http://www.idpf.org/2007/opf", "dc": "http://purl.org/dc/elements/1.1/"}
+        metas = {m.get("property"): m.text for m in opf.findall("o:metadata/o:meta", ns)}
+        assert metas["rendition:layout"] == "pre-paginated" and "dcterms:modified" in metas
+        assert opf.find("o:metadata/dc:title", ns).text == "岬の灯台"
+        spine = opf.find("o:spine", ns)
+        assert spine.get("page-progression-direction") == "rtl"
+        assert [i.get("properties") for i in spine] == [
+            "rendition:page-spread-center", "page-spread-left", "page-spread-right", "page-spread-left", "page-spread-right"]
+        hrefs = {i.get("href") for i in opf.findall("o:manifest/o:item", ns)}
+        assert hrefs == set(n.removeprefix("OEBPS/") for n in z.namelist() if n.startswith("OEBPS/")) - {"content.opf"}
+        page1 = z.read("OEBPS/text/p0001.xhtml").decode()
+        ET.fromstring(page1)  # XML として正しい
+        assert 'content="width=1600, height=2400"' in page1
+        assert "澪（mio）「まだ登れるの？」" in page1  # ページの文字が、絵の代替テキストに入る
+        nav = z.read("OEBPS/nav.xhtml").decode()
+        assert 'href="text/p0001.xhtml">第1話 灯台<' in nav and 'href="text/p0003.xhtml">第2話 手紙<' in nav
+        with Image.open(z.open("OEBPS/image/p0001.jpg")) as img:
+            assert img.format == "JPEG" and img.size == (1600, 2400)
+
     main(["--project", str(p.root), "status"])
     assert "第1話「灯台」: 完成" in capsys.readouterr().out
 
 
+def test_changing_a_line_makes_the_bound_pages_stale(named):
+    h, p = named, named.project
+    for k, _ in h.komas(1):
+        h.draw(k.id)
+        h.accept(k.id)
+    h.bind(1)
+    assert h.bind_is_current(1)
+    script = p.script(1)
+    script.scenes[0].lines[2].text, script.scenes[0].lines[2].verbatim = "階段は、まだ生きてる", False
+    p.save_yaml(p.script_path(1), script)
+    h.approve("script:1"); h.approve("name:1")
+    assert not h.bind_is_current(1)
+    assert h.next_action()[:2] == ("draw", "E01-P01-K3")  # 台詞を変えたコマだけが描き直しになる
+
+
 # ---------- モデルの出力の形 ----------
 
-@pytest.mark.parametrize("model", [BibleProposal, Script, Board, Critique])
+@pytest.mark.parametrize("model", [BibleProposal, Script, Name, Critique])
 def test_output_schemas_are_strict(model):
     def walk(node):
         if isinstance(node, dict):

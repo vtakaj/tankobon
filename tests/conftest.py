@@ -6,13 +6,13 @@ import zipfile
 
 import pytest
 
-from openanimator.cli import main
-from openanimator.llm import FakeBackend
-from openanimator.models import (
-    BibleProposal, Board, Character, Cut, Digest, Episode, Line, Omitted, Place, Scene, Script,
+from tankobon.cli import main
+from tankobon.llm import FakeBackend
+from tankobon.models import (
+    BibleProposal, Character, Digest, Episode, Koma, Line, Name, Omitted, Page, Place, Row, Scene, Script,
 )
-from openanimator.pipeline import Harness
-from openanimator.project import Project
+from tankobon.pipeline import Harness
+from tankobon.project import Project
 
 CH2_ONLY = "封をした手紙"  # 第二章にしかない言葉
 
@@ -92,24 +92,31 @@ def make_script(ep: int) -> Script:
                  Line(kind="ト書き", text="澪が錆びた扉を押す。", source="C001-P004")]
     else:
         lines = [Line(kind="セリフ", who="rojin", text="これは、あなたのお母さんのだ", source="C002-P002", verbatim=True),
-                 Line(kind="ナレーション", text="澪は手紙を開けなかった。", source="C002-P003")]
+                 Line(kind="モノローグ", who="mio", text="開けられない", source="C002-P003")]
     return Script(episode=ep, scenes=[Scene(place="todai", characters=["mio", "rojin"], lines=lines)])
 
 
-def make_board(ep: int) -> Board:
+def make_name(ep: int) -> Name:
     s = f"E{ep:02d}-S01"
+    k = lambda action, **kw: Koma(scene=s, place="todai", action=action, **kw)
     if ep == 1:
-        cuts = [Cut(scene=s, seconds=3, size="ロング", place="todai", action="岬に立つ灯台。灯は消えている"),
-                Cut(scene=s, seconds=3, size="バストアップ", place="todai", characters=["mio"],
-                    action="澪が塔を見上げる", lines=["E01-L002"]),
-                Cut(scene=s, seconds=3, size="ミディアム", place="todai", characters=["rojin"],
-                    action="老人が扉の前でうなずく", lines=["E01-L003"])]
+        pages = [
+            Page(rows=[Row(height=2, komas=[k("岬に立つ灯台。灯は消えている", size="ロング")]),
+                       Row(height=1, komas=[k("澪が塔を見上げる", characters=["mio"], lines=["E01-L002"]),
+                                            k("老人が扉の前でうなずく", characters=["rojin"], lines=["E01-L003"],
+                                              beat="引き")])]),
+            Page(rows=[Row(height=2, komas=[k("澪が錆びた扉を押し開ける", characters=["mio"], beat="受け")]),
+                       Row(height=1, komas=[k("扉の隙間の暗がり", width=1), k("見送る老人", characters=["rojin"], width=2)])]),
+        ]
     else:
-        cuts = [Cut(scene=s, seconds=3.5, place="todai", characters=["rojin"], action="老人が手紙を差し出す",
-                    lines=["E02-L001"]),
-                Cut(scene=s, seconds=4, place="todai", characters=["mio"], action="澪が手紙をポケットに入れる",
-                    lines=["E02-L002"])]
-    return Board(episode=ep, cuts=cuts)
+        pages = [
+            Page(rows=[Row(height=1, komas=[k("最上階の机。封をした手紙が一通")]),
+                       Row(height=2, komas=[k("老人が手紙を差し出す", characters=["rojin", "mio"], lines=["E02-L001"],
+                                              beat="引き")])]),
+            Page(rows=[Row(height=3, komas=[k("澪が手紙を見つめる", characters=["mio"], lines=["E02-L002"], beat="受け")]),
+                       Row(height=1, komas=[k("澪がポケットに手紙を入れる手元")])]),
+        ]
+    return Name(episode=ep, pages=pages)
 
 
 def _episode(user: str) -> int:
@@ -126,32 +133,28 @@ def harness(tmp_path, epub) -> Harness:
     root = tmp_path / "work"
     main(["new", str(root), "--epub", str(epub)])
     (root / "plan.yaml").write_text(
-        'title: "岬の灯台"\nrights:\n  basis: "自作"\npolicy: "原作の順を保つ"\nepisode_seconds: 10\n', encoding="utf-8")
-    (root / "look.md").write_text("# 絵柄の仕様\n\n- 画風：水彩ふうの淡い色\n", encoding="utf-8")
+        'title: "岬の灯台"\nauthor: "試験 太郎"\nrights:\n  basis: "自作"\npolicy: "原作の順を保つ"\nepisode_pages: 2\n',
+        encoding="utf-8")
+    (root / "look.md").write_text("# 絵柄の仕様\n\n- 画風：細い線の白黒。影はトーン\n", encoding="utf-8")
     fake = FakeBackend()
     fake.queue("digest", digest)
     fake.queue("planner", make_bible())
     fake.queue("scriptwriter", lambda user: make_script(_episode(user)))
-    fake.queue("director", lambda user: make_board(2 if "E02-L001" in user else 1))
+    fake.queue("namer", lambda user: make_name(2 if "E02-L001" in user else 1))
     return Harness(Project(root), backend=fake)
 
 
-def set_voices(h: Harness) -> None:
-    h.project.cast_path.write_text('narrator: "Kyoko"\nvoices:\n  mio: "Kyoko"\n  rojin: "Otoya"\n', encoding="utf-8")
-
-
 @pytest.fixture
-def boarded(harness) -> Harness:
-    """第1話の絵コンテの承認まで済ませた作品。"""
+def named(harness) -> Harness:
+    """第1話のネームの承認まで済ませた作品。"""
     h = harness
     h.approve("plan")
     h.bible()
     h.approve("bible")
-    h.cast()
-    set_voices(h)
-    h.approve("cast")
+    h.sheets()
+    h.approve("sheets")
     h.make_script(1)
     h.approve("script:1")
-    h.make_board(1)
-    h.approve("board:1")
+    h.make_name(1)
+    h.approve("name:1")
     return h

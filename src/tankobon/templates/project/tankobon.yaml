@@ -1,0 +1,55 @@
+# tankobon の設定
+language: ja
+
+# 脚本やネームを作るモデルの呼び出し方。auto は、API キーがあれば anthropic、なければ claude コマンドを使う
+backend: auto   # auto / anthropic / claude-cli
+
+# 役割ごとのモデル。書いていない役割は default を使う
+# 役割：digest, planner, scriptwriter, critic_fidelity, critic_editor, namer, critic_visual
+models:
+  default: claude-opus-5-5
+effort:
+  default: high
+  digest: medium
+
+# 紙面。枠、コマの間隔、吹き出し、文字はハーネスが載せる
+page:
+  width: 1600
+  height: 2400
+  margin: 90          # 紙の端から版面までの余白
+  gutter_h: 30        # 左右に並ぶコマの間。段の間より狭くする（目は狭いほうへ流れる）
+  gutter_v: 56        # 段と段の間
+  frame: 5            # 枠線の太さ
+  font: ""            # 文字のフォントのファイル。空なら、機械にある日本語のフォントを探す
+  font_size: 34
+  column_chars: 8     # 吹き出しの1列の字数
+
+# ネームの機械検査の上限
+name:
+  min_ratio: 0.75           # ページ数が、1話のページ数のこの割合より少ないと差し戻す
+  max_ratio: 1.25
+  max_komas: 8              # 1ページのコマ数
+  max_rows: 4               # 1ページの段数
+  max_row_komas: 3          # 1段のコマ数
+  max_balloon_chars: 30     # 吹き出し1つの字数
+  max_koma_balloons: 3      # 1コマの吹き出しの数
+  max_koma_chars: 60        # 1コマの字数
+  max_balloon_area: 0.4     # コマの面積のうち、吹き出しが占めてよい割合
+  max_narration_ratio: 0.3  # 文字のうち、ナレーションとモノローグが占める割合の目安
+
+# 絵づくり。はじめは金のかからない仮の絵でページを組み、ネームを読んで直してから、
+# 本番の生成に切り替える。切り替えると、全コマが描き直しになる
+image:
+  backend: slate     # slate（コマの情報を文字で描いた仮の絵） / command
+  command: ""        # 例: python gen_image.py --prompt {prompt_file} --refs {refs} --width {width} --height {height} --out {out}
+  unit_cost: 0       # 1枚あたりの額（通貨は自分で決める。予算の計算に使う）
+
+budget:
+  max_cost: 0             # 絵づくりに使ってよい合計。0 なら上限なし。超える絵は描かない
+  max_takes_per_koma: 3   # 1コマを描き直せる回数。超えたらネームを見直す
+
+# fidelity：脚本と原作の照合。editor：原作を読んでいない編集者役の読み。visual：絵とネーム、キャラクター表の照合
+critics: [fidelity, editor, visual]
+
+# 内容の判定でモデルが断ったとき、API 側で別のモデルに回す（anthropic のときだけ）
+refusal_fallback: true
