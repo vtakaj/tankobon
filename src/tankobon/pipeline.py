@@ -14,6 +14,7 @@ import yaml
 from pydantic import BaseModel
 
 from . import context as ctx
+from . import figure as fig
 from . import layout
 from .checks import Problem, check_bible, check_name, check_script, errors
 from .epub import EpubError, chapter_markdown, read_epub
@@ -28,6 +29,7 @@ from .models import (
     ChapterInfo,
     Critique,
     Digest,
+    Figure,
     Koma,
     Name,
     Script,
@@ -406,11 +408,45 @@ class Harness:
         コマの形、バックエンドのどれかが変わると値が変わり、そのコマの絵は古くなる。
         変わっていないコマは描き直さない。
         """
+        if koma.figure:
+            return self._figure_hash(koma, rect, script)
         prompt, refs, w, h = self._draw_inputs(koma, rect, script)
         img = self.project.config.image
         data = {"prompt": prompt, "sheets": [sha256_file(r) for r in refs], "size": [w, h],
                 "backend": [img.backend, img.model, img.command]}
         return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+    def _figure_override(self, koma: Koma) -> Path:
+        """人が書いた図。あれば、モデルに書かせずにこれを描く。"""
+        return self.project.root / "figures" / f"{koma.id}.yaml"
+
+    def _figure_hash(self, koma: Koma, rect: layout.Rect, script: Script) -> str:
+        """図解のコマの入力。絵の生成を使わないので、バックエンドを替えても古くならない。"""
+        p, own = self.project, self._figure_override(koma)
+        page = p.config.page
+        data = {"figure": ctx.figure_context(p, koma, script, int(rect.w), int(rect.h)), "task": self._prompt("figure"),
+                "font": [page.font, page.font_size], "own": sha256_file(own) if own.exists() else ""}
+        return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+    def _draw_figure(self, koma: Koma, rect: layout.Rect, script: Script, d: Path, last: int) -> None:
+        """図解のコマを描く。部品をモデルに書かせ（人が書いた図があればそれを使い）、ハーネスが線と文字にする。"""
+        p, own = self.project, self._figure_override(koma)
+        w, h = int(rect.w), int(rect.h)
+        if own.exists():
+            try:
+                figure = Figure.model_validate(yaml.safe_load(own.read_text(encoding="utf-8")))
+            except (ValueError, yaml.YAMLError) as e:
+                raise HarnessError(f"{own.relative_to(p.root)} を図として読めない: {e}") from e
+        else:
+            previous = ""
+            old = p.take_dir(koma.id, last) / "figure.yaml" if last else None
+            if old and old.exists():  # 描き直しでは、前の図と指摘を渡して直させる
+                notes = p.take_meta(koma.id, last).get("blockers") or []
+                previous = old.read_text(encoding="utf-8") + "\n指摘：\n" + "\n".join(f"- {x}" for x in notes)
+            figure = self._call("figure", "figure", ctx.figure_context(p, koma, script, w, h, previous), schema=Figure)
+        d.mkdir(parents=True, exist_ok=True)
+        p.save_yaml(d / "figure.yaml", figure.model_dump())
+        fig.render(figure, w, h, p.config.page.font_size, p.config.page.font).save(d / "art.png")
 
     def fresh_take(self, koma: Koma, rect: layout.Rect, script: Script) -> int | None:
         """今のネームで描いたテイクのうち、いちばん新しいもの。"""
@@ -440,15 +476,19 @@ class Harness:
         if len(nums) >= limit:
             raise HarnessError(f"{koma_id} のテイクが上限（{limit} 回）に達した。ネームを見直すか、"
                                "tankobon.yaml の budget.max_takes_per_koma を人が上げる")
-        cost = p.config.image.unit_cost
+        cost = 0.0 if koma.figure else p.config.image.unit_cost  # 図解のコマは、絵の生成を使わない
         self._require_budget(cost, koma_id)
-        n = (nums[-1] if nums else 0) + 1
+        last = nums[-1] if nums else 0
+        n = last + 1
         d = p.take_dir(koma_id, n)
         shutil.rmtree(d, ignore_errors=True)  # 途中で失敗したテイクの残り
-        prompt, refs, w, h = self._draw_inputs(koma, rect, script)
-        p.write(d / "prompt.md", prompt + "\n")
-        self.image.image(prompt=prompt, refs=refs, out=d / "art.png", width=w, height=h)
-        p.spend(f"{koma_id} take{n}", cost)
+        if koma.figure:
+            self._draw_figure(koma, rect, script, d, last)
+        else:
+            prompt, refs, w, h = self._draw_inputs(koma, rect, script)
+            p.write(d / "prompt.md", prompt + "\n")
+            self.image.image(prompt=prompt, refs=refs, out=d / "art.png", width=w, height=h)
+            p.spend(f"{koma_id} take{n}", cost)
         verdict = self._review_take(koma, rect, script, n)
         p.save_yaml(d / "take.yaml", {"koma": koma_id, "take": n, "card_hash": self.card_hash(koma, rect, script),
                                       "cost": cost, "at": now(), **verdict})
@@ -475,6 +515,10 @@ class Harness:
         critique = Critique()
         if "visual" not in cfg.critics:
             facts.append("絵の批評：設定で外している")
+        elif koma.figure:
+            critique = self._call("critic_visual", "critic_figure", ctx.visual_context(p, koma, script, []),
+                                  schema=Critique, images=[d / "art.png"])
+            blockers += [f"[図] {i.problem}" for i in critique.issues if i.severity == "重大"]
         elif cfg.image.backend == "slate":
             facts.append("絵の批評：仮の絵（slate）なので省いた")
         else:

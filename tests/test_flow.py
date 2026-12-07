@@ -13,7 +13,7 @@ from tankobon import layout
 from tankobon.checks import check_bible, check_name, check_script, errors
 from tankobon.epub import EpubError, read_epub
 from tankobon.llm.base import strict_schema
-from tankobon.models import BibleProposal, Critique, Issue, Koma, Line, Name, Page, Row, Script
+from tankobon.models import BibleProposal, Critique, Figure, Issue, Koma, Line, Name, Page, Row, Script, Shape
 from tankobon.pipeline import Harness
 from tankobon.project import HarnessError, PageCfg, Project
 
@@ -462,6 +462,63 @@ def test_take_limit_and_budget_are_enforced(named):
     assert p.ledger().spent == 5.0
     with pytest.raises(HarnessError, match="予算を超える"):
         named.draw("E01-P01-K3")
+
+
+def _figure_koma(h) -> None:
+    """1ページ目の最初のコマ（人物のいないコマ）を、図解のコマにする。"""
+    p = h.project
+    name = p.name(1)
+    name.pages[0].rows[0].komas[0].figure = True
+    p.save_yaml(p.name_path(1), name)
+    h.approve("name:1")
+
+
+def test_figure_koma_is_drawn_by_the_harness_without_the_image_backend(named):
+    from PIL import Image
+    p, fake = named.project, named.backend
+    _figure_koma(named)
+    p.config.image.unit_cost = 5.0
+    fake.queue("figure", Figure(shapes=[Shape(kind="線", points=[10, 50, 90, 50], weight="太"),
+                                        Shape(kind="文字", points=[50, 30], text="10m")], note="糸"))
+    fake.queue("critic_visual", Critique(issues=[Issue(severity="重大", problem="糸が浮いている")]))
+    r = named.draw("E01-P01-K1")
+    d = p.take_dir("E01-P01-K1", 1)
+    _, rect = named.komas(1)[0]
+    with Image.open(d / "art.png") as img:
+        assert img.size == (int(rect.w), int(rect.h))  # コマの形にぴったり描く
+        assert img.convert("L").getextrema() == (0, 255)  # 白い地に黒い線
+    assert (d / "figure.yaml").exists() and not (d / "prompt.md").exists()
+    assert r["cost"] == 0 and p.ledger().spent == 0  # 絵の生成を使わないので、金はかからない
+    assert r["blockers"] == ["[図] 糸が浮いている"]
+    named.draw("E01-P01-K1", redo=True)  # 描き直しでは、前の図と指摘を渡す
+    user = [c for c in fake.calls if c["role"] == "figure"][-1]["user"]
+    assert "糸が浮いている" in user and "10m" in user
+
+
+def test_figure_written_by_a_person_is_used_as_is(named):
+    p, fake = named.project, named.backend
+    _figure_koma(named)
+    koma, rect = named.komas(1)[0]
+    before = named.card_hash(koma, rect, p.script(1))
+    p.config.image.model = "another"  # 絵の生成を替えても、図は古くならない
+    assert named.card_hash(koma, rect, p.script(1)) == before
+    own = p.root / "figures" / "E01-P01-K1.yaml"
+    own.parent.mkdir()
+    own.write_text("shapes:\n- kind: 波\n  points: [10, 50, 90, 50]\n  waves: 4\n  amp: 10\n", encoding="utf-8")
+    assert named.card_hash(koma, rect, p.script(1)) != before  # 人が図を書いたら、描き直す
+    named.draw("E01-P01-K1")
+    assert not [c for c in fake.calls if c["role"] == "figure"]  # モデルには書かせない
+    assert "波" in (p.take_dir("E01-P01-K1", 1) / "figure.yaml").read_text(encoding="utf-8")
+    own.write_text("shapes:\n- kind: 円\n  points: [10, 50]\n", encoding="utf-8")
+    with pytest.raises(HarnessError, match="図として読めない"):
+        named.draw("E01-P01-K1")
+
+
+def test_figure_koma_cannot_have_people(named):
+    p = named.project
+    name = p.name(1)
+    name.pages[0].rows[1].komas[0].figure = True
+    assert "図解のコマ（figure）に人物は描けない" in msgs(check_name(p, p.script(1), name))
 
 
 def test_wrong_shape_blocks_accept(named):

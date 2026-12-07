@@ -165,11 +165,23 @@ def koma_prompt(p: Project, koma: Koma, script: Script, template: str, width: in
     return join(body, template.replace("{{width}}", str(width)).replace("{{height}}", str(height)))
 
 
+def figure_context(p: Project, koma: Koma, script: Script, width: int, height: int, previous: str = "") -> str:
+    """図解のコマの部品を書かせるための資料。コマに描くものと、そこに載る行、コマの形だけを渡す。"""
+    names = _names(p)
+    rows = [("コマ", koma.id), ("コマの形", f"横 {width} × 縦 {height}（px）。横は縦の {width / height:.2f} 倍"),
+            ("コマに描くもの", koma.action),
+            ("このコマに載る行（吹き出しや枠で別に載る。図の中には書かない）",
+             " ／ ".join(render_line(l, names) for l in koma_lines(koma, script)))]
+    return join(tag("コマ", "\n".join(f"- {k}：{v}" for k, v in rows if v)), tag("前の図と、その指摘", previous))
+
+
 def sheet_prompt(p: Project, c: Character, template: str) -> str:
     return join(tag("絵柄の仕様", p.look()), tag("人物", render_look(c)), template)
 
 
 def visual_context(p: Project, koma: Koma, script: Script, sheets: list[str]) -> str:
+    if koma.figure:  # 図解のコマは、人物も絵柄も関わらない
+        return join(tag("コマ", render_koma(p, koma, script)), tag("画像の並び", "- 画像1：このコマの図"))
     people = "\n\n".join(render_character(c) for i, c in p.characters().items() if i in koma.characters)
     refs = "\n".join(f"- 画像{i}：{name} のキャラクター表" for i, name in enumerate(sheets, 2))
     return join(tag("絵柄の仕様", p.look()), tag("人物", people), tag("コマ", render_koma(p, koma, script)),

@@ -249,6 +249,8 @@ def check_name(p: Project, script: Script, name: Name) -> list[Problem]:
                 E(k.id, f"場所 {k.place} が設定にない")
             if not k.action.strip():
                 E(k.id, "コマに描くもの（action）が空")
+            if k.figure and k.characters:
+                E(k.id, "図解のコマ（figure）に人物は描けない。characters を空にするか、図解をやめる")
             for ch in k.characters:
                 if scene and ch not in scene.characters:
                     E(k.id, f"人物 {ch} が、シーン {k.scene} の場にいる人物に入っていない")
