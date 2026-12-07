@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import zipfile
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -12,7 +13,7 @@ from tankobon import layout
 from tankobon.checks import check_bible, check_name, check_script, errors
 from tankobon.epub import EpubError, read_epub
 from tankobon.llm.base import strict_schema
-from tankobon.models import BibleProposal, Critique, Issue, Koma, Name, Page, Row, Script
+from tankobon.models import BibleProposal, Critique, Issue, Koma, Line, Name, Page, Row, Script
 from tankobon.project import HarnessError, PageCfg
 
 
@@ -241,6 +242,42 @@ def test_komas_run_right_to_left_and_gutters_show_the_order():
     assert top.h == pytest.approx(right.h * 2)
 
 
+def test_balloons_move_off_the_busy_side_of_the_art():
+    from PIL import Image, ImageDraw
+    cfg = PageCfg()
+    rect = layout.Rect(100, 100, 1200, 600)
+    lines = [Line(kind="セリフ", who="a", text="まだ登れるの？"), Line(kind="セリフ", who="b", text="階段は生きてる")]
+    base = layout.place_balloons(rect, lines, cfg)
+    assert base[0].x > base[1].x and base[0].x + base[0].w > rect.x + rect.w * 0.9   # 何もなければ右上から
+
+    art = Image.new("RGB", (1200, 600), "white")                # 右半分に人物（黒い髪と線）、左半分は白い壁
+    d = ImageDraw.Draw(art)
+    d.ellipse((750, 20, 1150, 420), fill="black")
+    for x in range(700, 1200, 12):
+        d.line((x, 0, x, 600), fill="black")
+    moved = layout.settle_balloons(rect, base, art, cfg)
+    assert all(b.x + b.w < rect.x + 700 for b in moved)          # 白い壁のほうへ寄る
+    assert moved[0].x > moved[1].x                                # 並び（右が先）は変えない
+    assert all(rect.x <= b.x and b.x + b.w <= rect.x + rect.w and rect.y <= b.y and b.y + b.h <= rect.y + rect.h
+               for b in moved)
+
+    blank = Image.new("RGB", (1200, 600), "white")
+    still = layout.settle_balloons(rect, base, blank, cfg)
+    assert [(round(b.x), round(b.y)) for b in still] == [(round(b.x), round(b.y)) for b in base]   # 空いていれば動かさない
+
+
+def test_colored_art_is_made_monochrome_on_the_page():
+    from PIL import Image
+    cfg = PageCfg()
+    page = Page(num=1, rows=[Row(height=1, komas=[Koma(id="E01-P01-K1", scene="s", action="a")])])
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        art = Path(tmp) / "art.png"
+        Image.new("RGB", (400, 600), (20, 30, 160)).save(art)   # 紺色で返ってきた絵
+        r, g, b = layout.render_page(page, {"E01-P01-K1": art}, {}, cfg).getpixel((800, 1200))
+    assert r == g == b
+
+
 def test_columns_keep_punctuation_off_the_head():
     assert layout.columns("まだ登れるの？", 8) == ["まだ登れるの？"]
     assert layout.columns("これは、あなたのお母さんのだ", 8) == ["これは、あなたの", "お母さんのだ"]
@@ -357,6 +394,13 @@ def test_koma_prompt_has_only_people_in_the_koma(named):
     assert "紺のコート" in prompt and "白いひげ" not in prompt and "細い線の白黒" in prompt
     assert [r.parent.name for r in refs] == ["mio"]
     assert (w, h) == (int(rect.w), int(rect.h)) and f"{w}×{h}" in prompt
+
+
+def test_koma_prompt_has_only_what_can_be_seen(named):
+    koma, rect, script = named._koma("E01-P01-K2")
+    prompt = named._draw_inputs(koma, rect, script)[0]
+    assert "澪が塔を見上げる" in prompt and "肩までの黒髪" in prompt
+    assert "くだけた口調" not in prompt and "まだ登れるの" not in prompt and "mio" not in prompt
 
 
 # ---------- 脚本の批評 ----------
@@ -527,7 +571,7 @@ def test_changing_a_line_makes_the_bound_pages_stale(named):
     p.save_yaml(p.script_path(1), script)
     h.approve("script:1"); h.approve("name:1")
     assert not h.bind_is_current(1)
-    assert h.next_action()[:2] == ("draw", "E01-P01-K3")  # 台詞を変えたコマだけが描き直しになる
+    assert h.next_action()[:2] == ("bind", "1")  # 台詞は絵の文面に入らない。描き直さず、組み直すだけで済む
 
 
 # ---------- モデルの出力の形 ----------
