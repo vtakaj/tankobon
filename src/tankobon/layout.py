@@ -108,6 +108,85 @@ def place_balloons(rect: Rect, lines: list[Line], cfg: PageCfg) -> list[Rect] | 
     return out
 
 
+def busy_map(art, shrink: int = 8):
+    """絵のどこに「隠したくないもの」があるかの地図（明るいほど大事）。コマと同じ形の絵を渡す。
+
+    線の多いところ（顔、手、物）と黒いところ（髪、服）を大事とみなし、広くぼかす。
+    顔そのものは白くて線が少ないが、まわりの髪と目鼻がぼけて重なるので、大事なところになる。
+    何もない壁や空は暗いままで、吹き出しはそこへ寄る。
+    """
+    from PIL import ImageChops, ImageFilter, ImageOps
+    w, h = max(8, art.width // shrink), max(8, art.height // shrink)
+    small = art.convert("L").resize((w, h))
+    edges = small.filter(ImageFilter.FIND_EDGES).point(lambda v: min(255, v * 2))
+    edges = ImageOps.expand(edges.crop((1, 1, w - 1, h - 1)), border=1, fill=0)  # 絵の端は、輪郭として拾わない
+    dark = ImageOps.invert(small).point(lambda v: v // 3)
+    return ImageChops.add(edges, dark).filter(ImageFilter.GaussianBlur(max(2, min(w, h) // 10)))
+
+
+def settle_balloons(rect: Rect, boxes: list[Rect], art, cfg: PageCfg, steps: int = 8) -> list[Rect]:
+    """吹き出しを、絵の空いたところへ寄せる。並び（右から左、上から下）は変えない。
+
+    まず全体をまとめて動かし、次に1つずつ上下に動かす。置き場所が同じくらいなら、
+    もとの位置（右上）に近いほうを選ぶ。読む人の目は右上から入るため。
+    """
+    from PIL import ImageStat
+    if not boxes:
+        return boxes
+    busy = busy_map(art)
+    sx, sy = busy.width / rect.w, busy.height / rect.h
+    inset = cfg.font_size * 0.5
+
+    def cost(b: Rect) -> float:
+        box = (int((b.x - rect.x) * sx), int((b.y - rect.y) * sy),
+               max(int((b.x - rect.x) * sx) + 1, int((b.x + b.w - rect.x) * sx)),
+               max(int((b.y - rect.y) * sy) + 1, int((b.y + b.h - rect.y) * sy)))
+        return ImageStat.Stat(busy.crop(box)).sum[0]
+
+    area = sum(b.w * sx * b.h * sy for b in boxes)
+    room_x = min(b.x for b in boxes) - (rect.x + inset)                      # 左へ動かせる幅
+    room_y = (rect.y + rect.h - inset) - max(b.y + b.h for b in boxes)       # 下へ動かせる幅
+    best, best_cost = boxes, None
+    for i in range(steps + 1):
+        for j in range(steps + 1):
+            dx, dy = -room_x * i / steps, room_y * j / steps
+            moved = [Rect(b.x + dx, b.y + dy, b.w, b.h) for b in boxes]
+            # 動かすほど不利にする。下へ動かすのは、左へ動かすより不利にする
+            c = sum(cost(b) for b in moved) + area * 255 * 0.06 * (0.5 * i / steps + j / steps)
+            if best_cost is None or c < best_cost:
+                best, best_cost = moved, c
+    # 次に1つずつ、上下左右に動かして確かめる。ほかの吹き出しと重ならず、
+    # 右にあったものが左のものを追い越さない位置だけを試す（読む順を変えないため）
+    out = list(best)
+    for _ in range(2):
+        for n, b in enumerate(out):
+            others = [o for m, o in enumerate(out) if m != n]
+            x_lo, x_hi = rect.x + inset, rect.x + rect.w - inset - b.w
+            for m, o in enumerate(out):
+                if m == n or o.x + o.w <= best[n].x or best[n].x + best[n].w <= o.x:
+                    pass
+                else:
+                    continue  # もともと縦に重なる（別の段の）吹き出しは、横の順を縛らない
+                if m < n and best[m].x >= best[n].x + best[n].w:
+                    x_hi = min(x_hi, o.x - b.w)       # 先に読むものより左にとどまる
+                if m > n and best[m].x + best[m].w <= best[n].x:
+                    x_lo = max(x_lo, o.x + o.w)       # 後に読むものより右にとどまる
+            y_lo, y_hi = rect.y + inset, rect.y + rect.h - inset - b.h
+            tries = [b]
+            if x_hi >= x_lo and y_hi >= y_lo:
+                tries += [Rect(x_lo + (x_hi - x_lo) * i / steps, y_lo + (y_hi - y_lo) * j / steps, b.w, b.h)
+                          for i in range(steps + 1) for j in range(steps + 1)]
+            ok = [t for t in tries if not any(_overlap(t, o) for o in others)]
+            size = b.w * sx * b.h * sy * 255 * 0.06
+            out[n] = min(ok or [b], key=lambda t: cost(t) + size * (
+                abs(t.x - best[n].x) / max(1.0, rect.w) * 0.5 + abs(t.y - best[n].y) / max(1.0, rect.h)))
+    return out
+
+
+def _overlap(a: Rect, b: Rect) -> bool:
+    return a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h
+
+
 # ---------- 描画 ----------
 
 def _draw_vertical(img, draw, text: str, box: Rect, font, fs: int, n: int) -> None:
@@ -177,11 +256,15 @@ def render_page(page: Page, arts: dict[str, Path], lines: dict[str, Line], cfg: 
         box = (int(rect.x), int(rect.y), int(rect.x + rect.w), int(rect.y + rect.h))
         size = (box[2] - box[0], box[3] - box[1])
         with Image.open(arts[koma.id]) as art:
-            # 絵はコマの形に合わせ、はみ出す分を切る
-            img.paste(ImageOps.fit(art.convert("RGB"), size, Image.LANCZOS), box[:2])
+            # 絵はコマの形に合わせ、はみ出す分を切る。白黒のマンガなので、色が付いて返ってきても落とす
+            fitted = ImageOps.fit(art.convert("L" if cfg.mono else "RGB").convert("RGB"), size, Image.LANCZOS)
+        img.paste(fitted, box[:2])
         draw.rectangle(box, outline="black", width=cfg.frame)
         mine = [lines[i] for i in koma.lines if i in lines]
-        for l, b in zip(mine, place_balloons(rect, mine, cfg) or [], strict=False):
+        spots = place_balloons(rect, mine, cfg) or []
+        if cfg.avoid_art:
+            spots = settle_balloons(rect, spots, fitted, cfg)
+        for l, b in zip(mine, spots, strict=False):
             sx = speaker_pos(koma, rect, l.who) if l.kind == "セリフ" else None
             _draw_balloon(img, draw, l, b, rect, sx, font, cfg)
     small = load_font(max(12, cfg.font_size // 2), cfg.font)

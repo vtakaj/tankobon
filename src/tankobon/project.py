@@ -44,6 +44,8 @@ class PageCfg(M):
     font: str = Field("", description="文字のフォントのファイル。空なら、機械にある日本語のフォントを探す")
     font_size: int = 34
     column_chars: int = Field(8, description="吹き出しの1列の字数")
+    mono: bool = Field(True, description="絵を白黒にしてから載せる。色が付いて返ってきた絵を、そのまま使わない")
+    avoid_art: bool = Field(True, description="吹き出しを、絵の空いたところ（顔や手のないところ）へ寄せる")
 
 
 class NameCfg(M):
