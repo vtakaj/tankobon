@@ -6,7 +6,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 import yaml
-from conftest import CH2_ONLY, make_epub, make_script
+from conftest import CH2_ONLY, fake_backend, make_epub, make_script
 
 from tankobon import context as ctx
 from tankobon import layout
@@ -14,7 +14,8 @@ from tankobon.checks import check_bible, check_name, check_script, errors
 from tankobon.epub import EpubError, read_epub
 from tankobon.llm.base import strict_schema
 from tankobon.models import BibleProposal, Critique, Issue, Koma, Line, Name, Page, Row, Script
-from tankobon.project import HarnessError, PageCfg
+from tankobon.pipeline import Harness
+from tankobon.project import HarnessError, PageCfg, Project
 
 
 def msgs(problems, level="エラー") -> str:
@@ -85,7 +86,7 @@ def test_each_stage_needs_the_one_before(harness):
     with pytest.raises(HarnessError, match="設定とシリーズ構成が承認されていない"):
         h.make_script(1)
     h.approve("bible")
-    with pytest.raises(HarnessError, match="キャラクター表がない人物がいる: mio、rojin"):
+    with pytest.raises(HarnessError, match="キャラクター表がないか、古い人物がいる: mio、rojin"):
         h.approve("sheets")
     assert h.sheets() == ["mio", "rojin"]
     h.make_script(1)
@@ -386,6 +387,20 @@ def test_namer_and_editor_do_not_see_the_source(named):
     assert "肩までの黒髪" not in editor["user"]  # 編集者役は、脚本だけを読む
     fidelity = [c for c in named.backend.calls if c["role"] == "critic_fidelity"][0]
     assert "十年前に灯を落とした" in fidelity["user"] and "肩までの黒髪" not in fidelity["user"]
+
+
+def test_sheet_goes_stale_when_the_character_or_the_backend_changes(named):
+    h, p = named, named.project
+    assert h.sheets() == []  # どれも新しい
+    mio = p.characters()["mio"]
+    mio.looks = ["短い黒髪"]
+    p.save_yaml(p.bible_dir / "characters" / "mio.yaml", mio)
+    assert not h.sheet_is_current("mio") and h.sheet_is_current("rojin")
+    h.approve("bible")
+    assert h.sheets() == ["mio"]  # 変わった人物の表だけを作り直す
+    cfg = p.root / "tankobon.yaml"  # 仮の絵で作った表を、本番の絵の参照に使わせない
+    cfg.write_text(cfg.read_text(encoding="utf-8").replace("backend: slate", 'backend: command\n  command: "x {out}"'), encoding="utf-8")
+    assert not Harness(Project(p.root), backend=fake_backend()).sheet_is_current("rojin")
 
 
 def test_koma_prompt_has_only_people_in_the_koma(named):

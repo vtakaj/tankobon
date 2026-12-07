@@ -183,7 +183,8 @@ class Harness:
             raise HarnessError(f"人物 {char_id} が設定にない")
         if char_id and p.sheet_path(char_id).exists() and not redo:
             raise HarnessError(f"{char_id} のキャラクター表はすでにある。作り直すなら --redo を付ける")
-        todo = [char_id] if char_id else [c for c in people if redo or not p.sheet_path(c).exists()]
+        # 人物の設定、絵柄、絵の作り方が変わった表は古い。仮の絵で作った表を、本番の絵の参照に使わせない
+        todo = [char_id] if char_id else [c for c in people if redo or not self.sheet_is_current(c)]
         _, template = self._prompt("sheet")
         cost = p.config.image.unit_cost
         for cid in todo:
@@ -191,8 +192,21 @@ class Harness:
             prompt = ctx.sheet_prompt(p, people[cid], template)
             p.write(p.sheet_path(cid).with_name("sheet_prompt.md"), prompt + "\n")
             self.image.image(prompt=prompt, refs=[], out=p.sheet_path(cid), width=1600, height=1200)
+            p.write(p.sheet_path(cid).with_name("sheet.sha256"), self.sheet_hash(cid) + "\n")
             p.spend(f"キャラクター表 {cid}", cost)
         return todo
+
+    def sheet_hash(self, char_id: str) -> str:
+        """キャラクター表を決める入力（文面と、絵の作り方）のハッシュ。"""
+        p, img = self.project, self.project.config.image
+        data = {"prompt": ctx.sheet_prompt(p, p.characters()[char_id], self._prompt("sheet")[1]),
+                "backend": [img.backend, img.model, img.command]}
+        return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+    def sheet_is_current(self, char_id: str) -> bool:
+        sheet = self.project.sheet_path(char_id)
+        mark = sheet.with_name("sheet.sha256")
+        return sheet.exists() and mark.exists() and mark.read_text(encoding="utf-8").strip() == self.sheet_hash(char_id)
 
     # ---------- 脚本 ----------
 
@@ -321,9 +335,9 @@ class Harness:
             p.require_source()
             self._require_no_errors(check_bible(p), "設定とシリーズ構成")
         elif target == "sheets":
-            missing = [c for c in p.characters() if not p.sheet_path(c).exists()]
+            missing = [c for c in p.characters() if not self.sheet_is_current(c)]
             if missing:
-                raise HarnessError(f"キャラクター表がない人物がいる: {'、'.join(missing)}。`tankobon sheets` で作る")
+                raise HarnessError(f"キャラクター表がないか、古い人物がいる: {'、'.join(missing)}。`tankobon sheets` で作る")
         elif kind == "script" and num.isdigit():
             ep = int(num)
             self._require_no_errors(check_script(p, p.script(ep)), f"第{ep}話の脚本")
@@ -563,8 +577,8 @@ class Harness:
             return "bible", "", "原作を読み、設定とシリーズ構成の案を作る"
         if p.approval_state("bible") != "承認済み":
             return "human", "approve bible", "設定とシリーズ構成（bible/）を確かめ、直して承認する"
-        if any(not p.sheet_path(c).exists() for c in p.characters()):
-            return "sheets", "", "人物のキャラクター表を作る"
+        if any(not self.sheet_is_current(c) for c in p.characters()):
+            return "sheets", "", "人物のキャラクター表を作る（ないもの、古くなったもの）"
         if p.approval_state("sheets") != "承認済み":
             return "human", "approve sheets", "キャラクター表（assets/characters/）を確かめて承認する"
         done = p.ledger().episodes_done
