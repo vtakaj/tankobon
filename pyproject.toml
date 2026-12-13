@@ -7,7 +7,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-    "anthropic>=1.0",
+    "anthropic>=2.20.0",
     "pillow>=10.0",
     "pydantic>=2.6",
     "pyyaml>=6.0",
@@ -17,7 +17,7 @@ dependencies = [
 tankobon = "tankobon.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "ruff>=0.17.7"]
 
 [build-system]
 requires = ["hatchling"]
